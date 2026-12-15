@@ -19,6 +19,7 @@ class Journal(models.Model):
     display_unit = models.CharField(max_length=3, choices=[("R", "R"), ("USD", "$"), ("PCT", "%")], default="R")
     break_even_method = models.CharField(max_length=10, choices=BREAK_EVEN_METHOD_CHOICES, default="ratio")
     break_even_value = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    is_archived = models.BooleanField(default=False, db_index=True)
     synthetic_data_enabled = models.BooleanField(default=False)
     synthetic_catalog_ids = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)

@@ -1,0 +1,7 @@
+# Checkpoint 4 — consolidated delivery and handoff
+
+The authoritative [complete Checkpoint 4 report](https://github.com/Herriot65/tradetrack-frontend/blob/feat/phase-a-foundation/docs/CHECKPOINT_4_REPORT.md) now consolidates final behavior, file inventory, financial safeguards, API/database compatibility, latest versus historical test results, bundle/query evidence, screenshot comparisons, limitations and Checkpoint 5 priorities. [Current screenshot gallery](https://github.com/Herriot65/tradetrack-frontend/blob/feat/phase-a-foundation/docs/review/equity-soft/README.md).
+
+Current equity: shape-preserving monotone X up to 60 plotted observations; linear above 60; 1.5px outline at 48% opacity; softer green; exact R summary and actual-point date labels. Original neighboring panels stay restored. No monthly bar feature. Backend runtime/API/model/migration/financial definitions are unchanged in Checkpoint 4. Shared standards remain in CHART_DESIGN_GUIDELINES.md and GLOBAL_API.md.
+
+Ready to begin Checkpoint 5 regression/stabilization. Product visual acceptance, final Phase A approval and hosted preview access remain open. Historical 21 Coach failures, cloud-draft sync and legacy-theme fixture debt remain visible; latest full backend suite was not rerun for the paint follow-up. This report consolidation is documentation only, not another test run. Existing branches/draft PRs remain; no merge or deployment.

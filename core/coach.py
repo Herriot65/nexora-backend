@@ -162,7 +162,7 @@ def tool_schema(name, description, properties=None, required=None):
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {"type": "object", "properties": properties or {}, "required": required or [], "additionalProperties": False}}}
 
 
-def generate_reply(journal, instructions, configuration, history=None, previous_scope=None, scheduled=False, on_delta=None):
+def generate_reply(journal, instructions, configuration, history=None, previous_scope=None, scheduled=False, on_delta=None, should_cancel=None):
     from users.coach_settings import connection_for
     try:
         connection = connection_for(journal.user)
@@ -229,6 +229,8 @@ def generate_reply(journal, instructions, configuration, history=None, previous_
     try:
         with httpx.Client(timeout=45) as client:
             for step in range(8):
+                if should_cancel and should_cancel():
+                    raise CoachUnavailable("Coach generation cancelled.", "coach_cancelled")
                 payload = {"model": connection.model, "messages": messages, "tools": tools, "tool_choice": "auto" if step < 7 else "none"}
                 if connection.provider == "gemini":
                     # Gemini's compatible API uses max_tokens, including thinking.
@@ -259,30 +261,57 @@ def generate_reply(journal, instructions, configuration, history=None, previous_
                                 response.read()
                                 response.raise_for_status()
                             tool_calls = {}
+                            completed = False
                             for line in response.iter_lines():
+                                if should_cancel and should_cancel():
+                                    raise CoachUnavailable("Coach generation cancelled.", "coach_cancelled")
                                 if not line.startswith("data:"):
                                     continue
                                 raw = line[5:].strip()
                                 if raw == "[DONE]":
+                                    completed = True
                                     break
                                 try:
-                                    delta = json.loads(raw)["choices"][0].get("delta", {})
+                                    choice = json.loads(raw)["choices"][0]
+                                    if not isinstance(choice, dict):
+                                        raise ValueError("Invalid provider choice")
+                                    completed = completed or choice.get("finish_reason") in {"stop", "tool_calls"}
+                                    delta = choice.get("delta", {})
+                                    if not isinstance(delta, dict):
+                                        raise ValueError("Invalid provider delta")
                                 except (ValueError, KeyError, IndexError, TypeError):
                                     continue
+                                if isinstance(delta.get("extra_content"), dict):
+                                    message.setdefault("extra_content", {}).update(delta["extra_content"])
                                 if isinstance(delta.get("content"), str):
                                     piece = delta["content"]
                                     message["content"] += piece
                                     streamed_text = True
                                     if on_delta:
                                         on_delta({"type": "delta", "text": piece})
-                                for call in delta.get("tool_calls", []):
+                                calls = delta.get("tool_calls", [])
+                                if not isinstance(calls, list):
+                                    raise ValueError("Invalid provider tool calls")
+                                for call in calls:
+                                    if not isinstance(call, dict) or type(call.get("index")) is not int or call["index"] < 0:
+                                        raise ValueError("Invalid provider tool index")
+                                    if call["index"] not in tool_calls and len(tool_calls) >= 8:
+                                        raise ValueError("Tool call limit exceeded")
                                     item = tool_calls.setdefault(call["index"], {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
                                     if call.get("id"):
                                         item["id"] = call["id"]
+                                    if isinstance(call.get("extra_content"), dict):
+                                        item.setdefault("extra_content", {}).update(call["extra_content"])
                                     function = call.get("function", {})
+                                    if not isinstance(function, dict) or any(not isinstance(function.get(key, ""), str) for key in ("name", "arguments")):
+                                        raise ValueError("Invalid provider function delta")
                                     item["function"]["name"] += function.get("name", "")
                                     item["function"]["arguments"] += function.get("arguments", "")
+                            if not completed:
+                                raise ValueError("Incomplete provider stream")
                             if tool_calls:
+                                if not message["content"]:
+                                    message["content"] = None
                                 message["tool_calls"] = [tool_calls[index] for index in sorted(tool_calls)]
                     if should_retry:
                         execution_time.sleep(1)

@@ -447,3 +447,7 @@ The plain `notes` field remains available for search and older clients.
 Screenshot uploads accept `display_width`; authenticated PATCH requests to the
 existing screenshot detail URL update width and section metadata. Ownership
 checks follow the existing journal/trade scope. Trade calculations are unchanged.
+
+## Phase A journal management
+
+Migration `core.0018_journal_is_archived` adds an indexed, default-false boolean to Journal. Existing authenticated journal CRUD exposes `is_archived`; PATCH true/false archives/restores without touching trades or financial configuration. List/detail retain archived journals for management. Apply the additive migration before using archive controls. Global reads are available at /api/trades/, /api/dashboard/summary/ and /api/analytics/performance/. Default all-active aggregation excludes archived and synthetic data, separates trading/backtesting and groups money by currency. See docs/GLOBAL_API.md for definitions and limits. See [Checkpoint 2](docs/CHECKPOINT_2_REPORT.md) and [scope proposal](docs/GLOBAL_JOURNAL_SCOPE_CONTRACT.md).

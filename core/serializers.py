@@ -14,6 +14,7 @@ class JournalSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "journal_type",
+            "is_archived",
             "starting_capital",
             "currency",
             "display_unit",

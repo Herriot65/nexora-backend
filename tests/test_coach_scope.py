@@ -1,6 +1,6 @@
+from tests.coach_sse import stream_reply
 import json
 from datetime import datetime, timezone as dt_timezone
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -91,7 +91,7 @@ def tool(name, arguments, id="call"):
 
 
 def response(message):
-    return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"choices": [{"message": message}]})
+    return stream_reply(message)
 
 
 @pytest.mark.django_db
@@ -99,7 +99,7 @@ def test_greeting_does_not_query_journal_or_apply_report_sections(settings):
     settings.COACH_API_KEY = "test"
     journal = JournalFactory()
     with patch("core.coach.httpx.Client") as provider, patch("core.coach.tools_for") as journal_tools:
-        provider.return_value.__enter__.return_value.post.return_value = response({"role": "assistant", "content": "Hi! How can I help?"})
+        provider.return_value.__enter__.return_value.stream.return_value = response({"role": "assistant", "content": "Hi! How can I help?"})
         result = generate_reply(journal, "Hi", {"period": "week", "sections": ["mistakes", "actions"]})
     journal_tools.assert_not_called()
     assert result["scope"] is None and result["evidence"] == []
@@ -117,7 +117,7 @@ def test_scope_gate_calendar_context_and_invalid_citation_repair(settings):
         requests.append(deepcopy(kwargs["json"]))
         return response(messages[len(requests)-1])
     with patch("core.coach.httpx.Client") as provider, patch("core.coach.timezone.now", return_value=now()):
-        provider.return_value.__enter__.return_value.post.side_effect = reply
+        provider.return_value.__enter__.return_value.stream.side_effect = reply
         result = generate_reply(journal, "Review last week", {"period": "day", "trade_status": "WIN", "timezone": "Africa/Tunis"}, history=[{"role": "assistant", "content": "Trade #999999 won last January."}])
     assert requests[0]["tools"][0]["function"]["name"] == "resolve_scope"
     early = requests[1]["messages"][-1]
@@ -134,7 +134,7 @@ def test_scope_gate_calendar_context_and_invalid_citation_repair(settings):
 def test_repeated_unknown_trade_citation_fails_closed(settings):
     settings.COACH_API_KEY = "test"
     with patch("core.coach.httpx.Client") as provider:
-        provider.return_value.__enter__.return_value.post.return_value = response({"role": "assistant", "content": "Trade #999999 lost."})
+        provider.return_value.__enter__.return_value.stream.return_value = response({"role": "assistant", "content": "Trade #999999 lost."})
         with pytest.raises(CoachUnavailable) as failure:
             generate_reply(JournalFactory(), "Review", {})
     assert failure.value.code == "coach_evidence_mismatch"

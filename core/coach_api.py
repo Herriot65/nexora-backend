@@ -1,7 +1,7 @@
 from datetime import timedelta
 import json
 from queue import Empty, Queue
-from threading import Thread
+from threading import Event, Thread
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction
@@ -115,12 +115,13 @@ class CoachChatView(APIView):
 
         def events():
             queue = Queue()
+            cancelled = Event()
 
             def generate():
                 from django.db import close_old_connections
                 close_old_connections()
                 try:
-                    result = generate_reply(journal, **values, on_delta=queue.put)
+                    result = generate_reply(journal, **values, on_delta=queue.put, should_cancel=cancelled.is_set)
                     queue.put({"type": "done", "result": result})
                 except CoachUnavailable as error:
                     queue.put({"type": "error", "detail": str(error), "code": error.code})
@@ -132,15 +133,18 @@ class CoachChatView(APIView):
                     close_old_connections()
 
             Thread(target=generate, daemon=True).start()
-            while True:
-                try:
-                    event = queue.get(timeout=15)
-                except Empty:
-                    yield ": keep-alive\n\n"
-                    continue
-                yield "data: " + json.dumps(event) + "\n\n"
-                if event["type"] in {"done", "error"}:
-                    break
+            try:
+                while True:
+                    try:
+                        event = queue.get(timeout=15)
+                    except Empty:
+                        yield ": keep-alive\n\n"
+                        continue
+                    yield "data: " + json.dumps(event) + "\n\n"
+                    if event["type"] in {"done", "error"}:
+                        break
+            finally:
+                cancelled.set()
 
         response = StreamingHttpResponse(events(), content_type="text/event-stream")
         response["Cache-Control"] = "no-cache, no-transform"
