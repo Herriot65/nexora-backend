@@ -91,7 +91,7 @@ Test factories live in `tests/factories.py` (Factory Boy). Use them for all test
 
 ### Apps
 
-- **`users/`** — Custom email-based `User` model. JWT auth endpoints (register, login, logout, token refresh, me). A default `Journal` named "Main" is auto-created for each new user via `users/signals.py`.
+- **`users/`** — Custom email-based `User` model. JWT auth endpoints (register, login, logout, token refresh, me).
 - **`core/`** — Journals, catalog models, trades, MT5 import, and analytics. All trade data is scoped to a journal owned by the authenticated user.
 - **`config/`** — Django project settings and root URL config.
 
