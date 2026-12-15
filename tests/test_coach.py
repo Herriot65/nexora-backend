@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+from tests.coach_sse import stream_reply
 from datetime import date, datetime, time, timezone as dt_timezone
 from decimal import Decimal
 from types import SimpleNamespace
@@ -123,11 +125,11 @@ def test_tool_loop_and_evidence(journal, settings, provider_name):
         first["tool_calls"][0]["extra_content"] = {"google": {"thought_signature": "opaque-signature"}}
     final = {"role": "assistant", "content": f"Check Trade #{trade.pk}."}
     with patch("core.coach.httpx.Client") as provider:
-        provider.return_value.__enter__.return_value.post.side_effect = [SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"choices": [{"message": scope_message()}]}), SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"choices": [{"message": first}]}), SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"choices": [{"message": final}]})]
+        provider.return_value.__enter__.return_value.stream.side_effect = [stream_reply(scope_message()), stream_reply(first), stream_reply(final)]
         result = generate_reply(journal, "Analyze my trades", {"period": "week"})
-        sent = provider.return_value.__enter__.return_value.post.call_args
+        sent = provider.return_value.__enter__.return_value.stream.call_args
         expected_host = {"gemini": "generativelanguage.googleapis.com/v1beta/openai", "groq": "api.groq.com/openai/v1", "openai": "api.openai.com/v1"}[provider_name]
-        assert sent.args[0] == f"https://{expected_host}/chat/completions"
+        assert sent.args == ("POST", f"https://{expected_host}/chat/completions")
         assert sent.kwargs["headers"]["Authorization"] == "Bearer test-key-never-sent"
         body = sent.kwargs["json"]
         assert body["model"] == settings.COACH_MODEL
@@ -218,7 +220,7 @@ def test_provider_error_never_exposes_secret(journal, settings, provider_name):
     import httpx
     settings.COACH_API_KEY = "secret-that-must-never-be-returned"
     with patch("core.coach.httpx.Client") as provider:
-        provider.return_value.__enter__.return_value.post.side_effect = httpx.ConnectError("secret-that-must-never-be-returned")
+        provider.return_value.__enter__.return_value.stream.side_effect = httpx.ConnectError("secret-that-must-never-be-returned")
         with pytest.raises(CoachUnavailable) as failure:
             generate_reply(journal, "Help me prepare", {"period": "week"})
     assert "secret-that-must-never-be-returned" not in str(failure.value)
@@ -359,13 +361,14 @@ def test_groq_screenshot_tool_round_trip(journal, settings):
     messages = [scope_message(), tool_call, {"role": "assistant", "content": "The chart is available."}]
     requests = []
 
-    def post(endpoint, **kwargs):
+    def post(method, endpoint, **kwargs):
+        assert method == "POST"
         requests.append(deepcopy(kwargs["json"]))
         message = messages[len(requests) - 1]
-        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"choices": [{"message": message}]})
+        return stream_reply(message)
 
     with patch("core.coach.httpx.Client") as provider:
-        provider.return_value.__enter__.return_value.post.side_effect = post
+        provider.return_value.__enter__.return_value.stream.side_effect = post
         result = generate_reply(journal, "Review my chart", {"period": "week", "screenshots": True})
     assert result["screenshots_analyzed"] == 1
     assert result["evidence"][0]["id"] == trade.pk
@@ -407,13 +410,14 @@ def test_gemini_tool_loop_preserves_signatures_and_scoped_evidence(client, journ
     first = {"role": "assistant", "content": None, "extra_content": {"google": {"thought_signature": "message-signature"}}, "tool_calls": [{"id": "call1", "type": "function", "function": {"name": "get_trades", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "tool-signature"}}}]}
     final = {"role": "assistant", "content": f"Review [Trade #{trade.pk}]."}
     requests = []
-    def respond(endpoint, **kwargs):
+    def respond(method, endpoint, **kwargs):
+        assert method == "POST"
         assert endpoint == settings.COACH_API_URL
         requests.append(deepcopy(kwargs))
         message = scope_message() if len(requests) == 1 else first if len(requests) == 2 else final
-        return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {"choices": [{"message": message}]})
+        return stream_reply(message)
     with patch("core.coach.httpx.Client") as provider:
-        provider.return_value.__enter__.return_value.post.side_effect = respond
+        provider.return_value.__enter__.return_value.stream.side_effect = respond
         result = generate_reply(journal, "Review my trades", {"period": "week"})
     assert result["evidence"][0]["id"] == trade.pk
     assert result["output"] == final["content"]
@@ -447,7 +451,7 @@ def test_provider_errors_are_actionable_and_never_log_secrets(client, journal, s
     request = httpx.Request("POST", "https://provider.example", headers={"Authorization": f"Bearer {secret}"})
     response = httpx.Response(status, json=body, request=request)
     with patch("core.coach.httpx.Client") as provider, patch("core.coach.execution_time.sleep"):
-        provider.return_value.__enter__.return_value.post.return_value = response
+        provider.return_value.__enter__.return_value.stream.return_value = nullcontext(response)
         result = client.post(url(journal, "chat/"), {"instructions": "Hello"}, format="json")
     assert result.status_code == 503
     assert result.data["code"] == code
@@ -461,7 +465,7 @@ def test_provider_timeout_is_distinguished(client, journal, settings):
     import httpx
     settings.COACH_API_KEY = "test-key"
     with patch("core.coach.httpx.Client") as provider:
-        provider.return_value.__enter__.return_value.post.side_effect = httpx.ReadTimeout("private request details")
+        provider.return_value.__enter__.return_value.stream.side_effect = httpx.ReadTimeout("private request details")
         result = client.post(url(journal, "chat/"), {"instructions": "Hello"}, format="json")
     assert result.data["code"] == "coach_provider_timeout"
     assert "private request details" not in str(result.data)
@@ -476,10 +480,10 @@ def test_transient_provider_outage_retries_once_without_replaying_tools(journal,
     request = httpx.Request("POST", "https://provider.example")
     tool_message = {"role": "assistant", "content": None, "tool_calls": [{"id": "call1", "type": "function", "function": {"name": "get_trades", "arguments": "{}"}}]}
     def ok(message):
-        return httpx.Response(200, json={"choices": [{"message": message}]}, request=request)
+        return stream_reply(message)
     with patch("core.coach.httpx.Client") as provider, patch("core.coach.execution_time.sleep") as sleep:
-        post = provider.return_value.__enter__.return_value.post
-        post.side_effect = [ok(scope_message()), ok(tool_message), httpx.Response(outage_status, request=request), ok({"role": "assistant", "content": "Review your process."})]
+        post = provider.return_value.__enter__.return_value.stream
+        post.side_effect = [ok(scope_message()), ok(tool_message), nullcontext(httpx.Response(outage_status, request=request)), ok({"role": "assistant", "content": "Review your process."})]
         result = generate_reply(journal, "Review my trades", {"period": "week"})
     assert post.call_count == 4
     sleep.assert_called_once_with(1)
@@ -495,4 +499,4 @@ def test_generation_budget_expires_before_another_provider_call(journal, setting
         with pytest.raises(CoachUnavailable) as failure:
             generate_reply(journal, "Review my trades", {"period": "week"})
     assert failure.value.code == "coach_provider_timeout"
-    provider.return_value.__enter__.return_value.post.assert_not_called()
+    provider.return_value.__enter__.return_value.stream.assert_not_called()

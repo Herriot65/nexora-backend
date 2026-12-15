@@ -1,6 +1,8 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .global_api import GlobalTradesView, GlobalPerformanceView
+
 from .draft_api import TradeDraftView, TradeDraftImageView
 
 from .coach_api import CoachChatStreamView, CoachChatView, CoachTaskViewSet
@@ -69,5 +71,8 @@ journal_nested = [
 ]
 
 urlpatterns = router.urls + [
+    path("trades/", GlobalTradesView.as_view(), name="global-trades"),
+    path("dashboard/summary/", GlobalPerformanceView.as_view(), name="global-summary"),
+    path("analytics/performance/", GlobalPerformanceView.as_view(), name="global-analytics"),
     path("journals/<int:journal_id>/", include(journal_nested)),
 ]
