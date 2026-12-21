@@ -1,4 +1,4 @@
-# TraderTrack Analytics — Backend
+# Nexora — Backend
 
 Django REST Framework API for tracking and analyzing trading activity. Supports multi-user trading journals, per-journal asset/tag catalogs, trade management, MT5 HTML import, and a full analytics suite.
 
@@ -26,7 +26,7 @@ Django REST Framework API for tracking and analyzing trading activity. Supports 
 
 ```bash
 git clone <repo-url>
-cd traderTrackAnalytics
+cd nexora-backend
 
 cp .env.example .env
 # Edit .env if needed (defaults work for local dev)
@@ -376,7 +376,7 @@ Returns only hours with at least one trade, sorted 0→23. `?tz=` same as above.
 ## Project Structure
 
 ```
-traderTrackAnalytics/
+nexora-backend/
 ├── config/               # Django settings & root URLs
 ├── users/                # Custom User model, JWT auth, signal (auto-create journal)
 ├── core/
@@ -431,7 +431,7 @@ with `PATCH /api/auth/me/` using `{"theme": "light"}`, `{"theme": "dark"}`, or
 `{"theme": "system"}`. The default is `system`; unsupported values return HTTP 400.
 The preference is also returned at login. Migration `users.0004_user_theme` adds
 this account setting for existing users. Run `python manage.py migrate` before
-using the updated UI in the existing `../tradetrack-frontend` Compose service.
+using the updated UI in the existing `../nexora-frontend` Compose service.
 
 ### Rich trade notes and image layout
 

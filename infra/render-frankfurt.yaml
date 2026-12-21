@@ -6,7 +6,7 @@ services:
   - type: web
     name: tradetrack-backend-frankfurt
     runtime: python
-    repo: https://github.com/Herriot65/tradetrack-backend
+    repo: https://github.com/Herriot65/nexora-backend
     branch: main
     region: frankfurt
     plan: free
