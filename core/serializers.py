@@ -18,6 +18,9 @@ class JournalSerializer(serializers.ModelSerializer):
             "starting_capital",
             "currency",
             "display_unit",
+            "entry_risk_unit",
+            "entry_pnl_unit",
+            "rating_style",
             "break_even_method",
             "break_even_value",
             "synthetic_data_enabled",
@@ -30,6 +33,19 @@ class JournalSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         )
+
+    def validate(self, attrs):
+        # Money units need a capital to convert from; without it only % risk and R results make sense.
+        capital = attrs.get("starting_capital", getattr(self.instance, "starting_capital", 0)) or 0
+        if capital <= 0:
+            errors = {}
+            if attrs.get("entry_risk_unit") == "USD":
+                errors["entry_risk_unit"] = "Set a starting capital before entering risk in money."
+            if attrs.get("entry_pnl_unit") in ("USD", "PCT"):
+                errors["entry_pnl_unit"] = "Set a starting capital before entering results in money or percent."
+            if errors:
+                raise serializers.ValidationError(errors)
+        return attrs
 
 
 class AssetSerializer(serializers.ModelSerializer):
@@ -94,7 +110,7 @@ class _MistakeTagBriefSerializer(serializers.ModelSerializer):
 class TradeCustomFieldSerializer(serializers.ModelSerializer):
     class Meta:
         model = TradeCustomField
-        fields = ("id", "section", "label", "field_type", "options", "created_at")
+        fields = ("id", "section", "label", "field_type", "options", "role", "created_at")
         read_only_fields = ("id", "created_at")
 
     def validate(self, attrs):
@@ -114,6 +130,13 @@ class TradeCustomFieldSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"options": "Add at least one dropdown option."})
         if attrs.get("field_type", "text") != "select" and options:
             raise serializers.ValidationError({"options": "Options are only supported for dropdown fields."})
+        role = attrs.get("role")
+        if role:
+            # Built-in roles all drive a dropdown, and each exists at most once per journal.
+            if attrs.get("field_type", "text") != "select":
+                raise serializers.ValidationError({"role": "This role needs a dropdown field."})
+            if TradeCustomField.objects.filter(journal=journal, role=role).exists():
+                raise serializers.ValidationError({"role": "This journal already has a field with this role."})
         attrs["label"], attrs["options"] = label, options
         return attrs
 

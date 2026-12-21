@@ -199,6 +199,9 @@ class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
         return Response(self.get_serializer(instance).data)
 
     def perform_destroy(self, instance):
+        if instance.role in TradeCustomField.PROTECTED_ROLES:
+            # The side picker needs its Buy and Sell label lists; rename or edit their options instead.
+            raise serializers.ValidationError({"role": "Side label fields can be renamed or edited, but not deleted."})
         with transaction.atomic():
             for trade in Trade.objects.select_for_update().filter(journal=instance.journal):
                 values = dict(trade.custom_fields or {})

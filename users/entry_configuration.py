@@ -23,3 +23,17 @@ def validate_configuration(value):
         if field not in REMOVABLE and options.get("visible") is False:
             raise serializers.ValidationError("Core trade fields cannot be removed.")
     return value
+
+
+# Field slots the entry form can place: core fields, screenshots, exit reason and custom fields.
+ORDER_ID = __import__("re").compile(r"^(?:[a-z][a-z_-]{0,39}|custom-\d{1,12})$")
+
+
+def validate_order(value):
+    if not isinstance(value, list) or len(value) > 200:
+        raise serializers.ValidationError("Field order must be a list of up to 200 fields.")
+    if any(not isinstance(item, str) or not ORDER_ID.match(item) for item in value):
+        raise serializers.ValidationError("Field order contains an unknown field.")
+    if len(set(value)) != len(value):
+        raise serializers.ValidationError("Each field can appear only once in the order.")
+    return value

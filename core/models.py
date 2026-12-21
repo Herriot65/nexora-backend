@@ -17,6 +17,10 @@ class Journal(models.Model):
     starting_capital = models.DecimalField(max_digits=15, decimal_places=2, default=Decimal("0"))
     currency = models.CharField(max_length=10, default="USD")
     display_unit = models.CharField(max_length=3, choices=[("R", "R"), ("USD", "$"), ("PCT", "%")], default="R")
+    # How a new trade is entered in this journal; each entry can still switch per field.
+    entry_risk_unit = models.CharField(max_length=3, choices=[("PCT", "%"), ("USD", "$")], default="PCT")
+    entry_pnl_unit = models.CharField(max_length=3, choices=[("R", "R"), ("USD", "$"), ("PCT", "%")], default="R")
+    rating_style = models.CharField(max_length=10, choices=[("score", "Score"), ("stars", "Stars")], default="score")
     break_even_method = models.CharField(max_length=10, choices=BREAK_EVEN_METHOD_CHOICES, default="ratio")
     break_even_value = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     is_archived = models.BooleanField(default=False, db_index=True)
@@ -97,16 +101,23 @@ class TradeCustomField(models.Model):
         ("psychology", "Psychology"), ("notes", "Notes"), ("trade_notes", "Trade notes"),
     ]]
     TYPE_CHOICES = [("text", "Text"), ("number", "Number"), ("select", "Dropdown"), ("boolean", "Yes / no")]
+    # A role ties a field to a built-in feature, so the trader can rename it freely.
+    ROLE_CHOICES = [("exit_reason", "Exit reason"), ("side_buy", "Buy side labels"), ("side_sell", "Sell side labels")]
+    PROTECTED_ROLES = {"side_buy", "side_sell"}
     journal = models.ForeignKey(Journal, on_delete=models.CASCADE, related_name="trade_custom_fields")
     section = models.CharField(max_length=20, choices=SECTION_CHOICES)
     label = models.CharField(max_length=80)
     field_type = models.CharField(max_length=10, choices=TYPE_CHOICES, default="text")
     options = models.JSONField(default=list, blank=True)
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ["id"]
-        constraints = [models.UniqueConstraint(Lower("label"), "journal", "section", name="unique_trade_field_label_in_section")]
+        constraints = [
+            models.UniqueConstraint(Lower("label"), "journal", "section", name="unique_trade_field_label_in_section"),
+            models.UniqueConstraint(fields=["journal", "role"], condition=models.Q(role__isnull=False), name="unique_trade_field_role_per_journal"),
+        ]
 
     def __str__(self):
         return f"{self.section}: {self.label}"

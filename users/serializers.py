@@ -21,6 +21,17 @@ class RegisterSerializer(serializers.ModelSerializer):
     
 class UserSerializer(serializers.ModelSerializer):
     entry_configuration_update = serializers.JSONField(write_only=True, required=False)
+    entry_order_update = serializers.JSONField(write_only=True, required=False)
+
+    def validate_entry_order_update(self, value):
+        from core.models import Journal
+        from .entry_configuration import validate_order
+        if not isinstance(value, dict) or set(value) != {"journal_id", "order"}:
+            raise serializers.ValidationError("Specify journal_id and order.")
+        if not isinstance(value["journal_id"], int) or isinstance(value["journal_id"], bool) or not Journal.objects.filter(pk=value["journal_id"], user=self.instance).exists():
+            raise serializers.ValidationError("Journal not found.")
+        value["order"] = validate_order(value["order"])
+        return value
 
     def validate_entry_configuration_update(self, value):
         from core.models import Journal
@@ -38,16 +49,26 @@ class UserSerializer(serializers.ModelSerializer):
         from django.db import transaction
         from copy import deepcopy
         change = validated_data.pop("entry_configuration_update", None)
+        order_change = validated_data.pop("entry_order_update", None)
         with transaction.atomic():
             instance = User.objects.select_for_update().get(pk=instance.pk)
+            if order_change is not None:
+                # Field order is saved on its own, right when a field is moved, per journal.
+                config = deepcopy(validated_data.get("entry_configuration", instance.entry_configuration))
+                config.setdefault("orders", {})[str(order_change["journal_id"])] = order_change["order"]
+                validated_data["entry_configuration"] = config
             if change is not None:
-                config = deepcopy(instance.entry_configuration)
+                config = deepcopy(validated_data.get("entry_configuration", instance.entry_configuration))
                 journals = config.setdefault("journals", {})
                 if change["scope"] == "future":
                     # Freeze existing journals before replacing the default for new journals.
                     for journal_id in instance.journals.values_list("id", flat=True):
                         journals.setdefault(str(journal_id), deepcopy(config.get("defaults", {})))
                     config["defaults"] = change["fields"]
+                    order = config.get("orders", {}).get(str(change["journal_id"]))
+                    if order:
+                        # New journals also start with this journal's field order.
+                        config["default_order"] = order
                 journals[str(change["journal_id"])] = change["fields"]
                 validated_data["entry_configuration"] = config
             return super().update(instance, validated_data)
@@ -63,7 +84,7 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ("id", "email", "first_name", "last_name", "timezone", "rating_style", "theme", "entry_configuration", "entry_configuration_update")
+        fields = ("id", "email", "first_name", "last_name", "timezone", "rating_style", "theme", "entry_configuration", "entry_configuration_update", "entry_order_update")
         read_only_fields = ("id", "email", "entry_configuration")
 
 
