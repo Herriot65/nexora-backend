@@ -92,7 +92,7 @@ def test_lists_belong_to_one_journal(client, journal):
 def test_migration_seeds_defaults_and_trade_values():
     journal = JournalFactory()
     TradeFactory(journal=journal, session="Asia", reference_timeframe="M2", trend_direction="BULLISH")
-    latest = [("core", "0024_note_link_image_field_types")]
+    latest = [("core", "0025_formula_field_type")]
     try:
         MigrationExecutor(connection).migrate([("core", "0021_dropdown_option_ids")])
         MigrationExecutor(connection).migrate(latest)

@@ -138,6 +138,8 @@ class TradeCustomFieldSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"options": "Options are only supported for dropdown and multi-select fields."})
         try:
             attrs["config"] = custom_field_types.clean_config(field_type, attrs.get("config"))
+            if field_type == "formula" and not attrs["config"].get("expression"):
+                raise custom_field_types.ConfigError("Write the formula.")
         except custom_field_types.ConfigError as error:
             raise serializers.ValidationError({"config": str(error)})
         role = attrs.get("role")

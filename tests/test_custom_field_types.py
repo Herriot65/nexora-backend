@@ -145,3 +145,16 @@ def test_deleting_an_image_field_removes_its_pictures(client, journal, monkeypat
     TradeScreenshot.objects.create(trade_id=trade["id"], image_url="https://x.test/b.png", section=f"field:{images['id']}")
     assert client.delete(f"/api/journals/{journal.pk}/custom-fields/{images['id']}/").status_code == 204
     assert list(TradeScreenshot.objects.values_list("pk", flat=True)) == [kept.pk]
+
+
+@pytest.mark.django_db
+def test_formula_fields_keep_an_expression_and_store_no_value(client, journal):
+    formula = make_field(client, journal, "formula", label="Hold time", config={"expression": "{Hold hours} * 60", "format": "plain", "decimals": 0})
+    assert formula["config"] == {"expression": "{Hold hours} * 60", "format": "plain", "decimals": 0}
+    make_field(client, journal, "formula", label="Empty", status=400)
+    make_field(client, journal, "formula", label="Bad", status=400, config={"expression": "{PnL R"})
+    make_field(client, journal, "formula", label="Bad2", status=400, config={"expression": "<script>"})
+    assert save(client, journal, formula, 5).status_code == 400
+    url = f"/api/journals/{journal.pk}/custom-fields/{formula['id']}/"
+    response = client.patch(url, {"config": {"expression": "round({PnL R}, 1)"}}, format="json")
+    assert response.status_code == 200 and response.data["config"]["expression"] == "round({PnL R}, 1)"

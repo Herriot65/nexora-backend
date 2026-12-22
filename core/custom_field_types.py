@@ -26,8 +26,15 @@ class ConfigError(ValueError):
     pass
 
 
+MAX_EXPRESSION = 500
+# A formula may use numbers, names in braces, arithmetic, comparisons, commas and function names.
+FORMULA_FUNCTIONS = {"abs", "round", "min", "max", "if", "and", "or", "not", "floor", "ceil"}
+_EXPRESSION = re.compile(r"^[\w\s{}()+\-*/.,<>=!%$&|'\u00C0-\u024F]*$")
+
+
 def default_config(field_type):
     return {
+        "formula": {"expression": "", "format": "plain", "decimals": 2},
         "number": {"format": "plain", "decimals": 2},
         "rating": {"style": "stars"},
         "date": {"time": False},
@@ -49,6 +56,17 @@ def clean_config(field_type, raw):
         if type(decimals) is not int or not 0 <= decimals <= 4:
             raise ConfigError("Use 0 to 4 decimals.")
         return {"format": number_format, "decimals": decimals}
+    if field_type == "formula":
+        expression = raw.get("expression", config["expression"])
+        if not isinstance(expression, str) or not expression.strip() or len(expression) > MAX_EXPRESSION or not _EXPRESSION.match(expression):
+            raise ConfigError("Write a formula of up to 500 characters using field names in braces, numbers and + - * /.")
+        if expression.count("{") != expression.count("}") or expression.count("(") != expression.count(")"):
+            raise ConfigError("Check the formula: every { and ( needs its closing } and ).")
+        words = set(re.findall(r"[A-Za-z_]+", re.sub(r"\{[^{}]*\}", " ", expression)))
+        if words - FORMULA_FUNCTIONS:
+            raise ConfigError(f"Put field names in braces, like {{{sorted(words - FORMULA_FUNCTIONS)[0]}}}.")
+        number = clean_config("number", {key: raw[key] for key in ("format", "decimals") if key in raw})
+        return {"expression": expression.strip(), **number}
     if field_type == "rating":
         style = raw.get("style", config["style"])
         if style not in RATING_STYLES:
@@ -69,6 +87,9 @@ def _number(value):
 def clean_value(definition, value, current=None):
     """Return ``(ok, stored)`` for a trade value of this field. Empty values are handled by the caller."""
     kind, config = definition.field_type, {**default_config(definition.field_type), **(definition.config or {})}
+    if kind == "formula":
+        # Formulas are worked out from the trade's other values; nothing is stored for them.
+        return False, None
     if kind == "text":
         return isinstance(value, str) and len(value) <= 2000, value
     if kind == "number":
