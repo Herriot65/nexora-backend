@@ -103,6 +103,7 @@ class TradeCustomField(models.Model):
     TYPE_CHOICES = [
         ("text", "Text"), ("number", "Number"), ("select", "Dropdown"), ("boolean", "Checkbox"),
         ("multiselect", "Multi-select"), ("date", "Date"), ("rating", "Rating"),
+        ("url", "Link"), ("longtext", "Long text"), ("files", "Images"),
     ]
     # A role ties a field to a built-in feature, so the trader can rename it freely.
     ROLE_CHOICES = [("exit_reason", "Exit reason"), ("side_buy", "Buy side labels"), ("side_sell", "Sell side labels")]

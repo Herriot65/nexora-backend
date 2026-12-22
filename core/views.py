@@ -322,6 +322,15 @@ class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
         if instance.role in TradeCustomField.PROTECTED_ROLES:
             # The side picker needs its Buy and Sell label lists; rename or edit their options instead.
             raise serializers.ValidationError({"role": "Side label fields can be renamed or edited, but not deleted."})
+        if instance.field_type == "files":
+            # An Images field keeps its pictures as screenshots tagged with the field; they go with it.
+            from .supabase_client import delete_screenshot
+            for screenshot in TradeScreenshot.objects.filter(trade__journal=instance.journal, section=f"field:{instance.pk}"):
+                try:
+                    delete_screenshot(screenshot.image_url)
+                except Exception:  # Storage cleanup is best effort; the row still goes.
+                    pass
+                screenshot.delete()
         with transaction.atomic():
             for trade in Trade.objects.select_for_update().filter(journal=instance.journal):
                 values = dict(trade.custom_fields or {})

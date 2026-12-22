@@ -16,6 +16,8 @@ OPTION_TYPES = {"select", "multiselect"}
 NUMBER_FORMATS = {"plain", "percent", "currency", "r"}
 RATING_STYLES = {"stars": 5, "score": 10}
 MAX_TAGS = 50
+MAX_FILES = 20
+_URL = re.compile(r"^https?://[^\s<>\"]{1,2000}$")
 _DATE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 _DATETIME = re.compile(r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d$")
 
@@ -94,6 +96,23 @@ def clean_value(definition, value, current=None):
         if config.get("style") == "stars":
             return type(value) is int and 1 <= value <= top, value
         return _number(value) and 0 <= value <= top and round(value * 2) == value * 2, value
+    if kind == "url":
+        return isinstance(value, str) and len(value) <= 2000 and bool(_URL.match(value)), value
+    if kind == "longtext":
+        # The same small document format as trade notes, so it keeps bold, lists and headings.
+        from rest_framework import serializers
+        from .note_documents import validate_notes_document
+        if not isinstance(value, dict) or value.get("type") != "doc":
+            return False, None
+        try:
+            validate_notes_document({"version": 1, "general": value, "sections": []})
+        except serializers.ValidationError:
+            return False, None
+        return True, value
+    if kind == "files":
+        # Screenshot IDs of this trade's files for the field; the images themselves live in TradeScreenshot.
+        ok = isinstance(value, list) and len(value) <= MAX_FILES and all(type(item) is int and item > 0 for item in value)
+        return ok, list(dict.fromkeys(value)) if ok else None
     if kind == "date":
         # A field that gained a time still accepts the plain dates saved before.
         ok = isinstance(value, str) and bool(_DATE.match(value) or (config.get("time") and _DATETIME.match(value)))

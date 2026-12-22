@@ -112,3 +112,36 @@ def test_history_reads_include_analytic_custom_fields_only(client, journal):
     listed = client.get(f"/api/journals/{journal.pk}/trades/?compact=1").data
     rows = listed["results"] if isinstance(listed, dict) else listed
     assert rows[0]["custom_fields"] == {str(rating["id"]): 5}
+
+
+@pytest.mark.django_db
+def test_link_long_text_and_image_fields(client, journal):
+    link = make_field(client, journal, "url", label="Chart")
+    assert save(client, journal, link, "https://www.tradingview.com/x/abc/").status_code == 201
+    assert save(client, journal, link, "javascript:alert(1)").status_code == 400
+    assert save(client, journal, link, "not a link").status_code == 400
+    note = make_field(client, journal, "longtext", label="Review")
+    doc = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Waited for the retest", "marks": [{"type": "bold"}]}]}]}
+    assert save(client, journal, note, doc).status_code == 201
+    assert save(client, journal, note, {"type": "doc", "content": [{"type": "script"}]}).status_code == 400
+    assert save(client, journal, note, "plain").status_code == 400
+    images = make_field(client, journal, "files", label="Setup images")
+    response = save(client, journal, images, [3, 3, 5])
+    assert response.status_code == 201 and response.data["custom_fields"][str(images["id"])] == [3, 5]
+    assert save(client, journal, images, ["x"]).status_code == 400
+    # Long text and images stay out of history reads; links too, since Breakdown can't group by them.
+    rows = client.get(f"/api/journals/{journal.pk}/trades/?compact=1").data["results"]
+    assert all(set(row["custom_fields"]).isdisjoint({str(link["id"]), str(note["id"]), str(images["id"])}) for row in rows)
+
+
+@pytest.mark.django_db
+def test_deleting_an_image_field_removes_its_pictures(client, journal, monkeypatch):
+    from core import supabase_client
+    from core.models import TradeScreenshot
+    monkeypatch.setattr(supabase_client, "delete_screenshot", lambda url: None)
+    images = make_field(client, journal, "files", label="Setup images")
+    trade = save(client, journal, images, []).data
+    kept = TradeScreenshot.objects.create(trade_id=trade["id"], image_url="https://x.test/a.png", section="Before / Market Entry")
+    TradeScreenshot.objects.create(trade_id=trade["id"], image_url="https://x.test/b.png", section=f"field:{images['id']}")
+    assert client.delete(f"/api/journals/{journal.pk}/custom-fields/{images['id']}/").status_code == 204
+    assert list(TradeScreenshot.objects.values_list("pk", flat=True)) == [kept.pk]
