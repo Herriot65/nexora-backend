@@ -2,6 +2,7 @@ import math
 
 from rest_framework import serializers
 
+from . import field_options
 from .models import Asset, EmotionTag, Journal, MistakeTag, SetupTag, Trade, TradeScreenshot, TradeCustomField
 
 _UNSET = object()
@@ -113,6 +114,11 @@ class TradeCustomFieldSerializer(serializers.ModelSerializer):
         fields = ("id", "section", "label", "field_type", "options", "role", "created_at")
         read_only_fields = ("id", "created_at")
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["options"] = field_options.normalize(instance.options)
+        return data
+
     def validate(self, attrs):
         label = attrs.get("label", "").strip()
         if not label:
@@ -120,12 +126,10 @@ class TradeCustomFieldSerializer(serializers.ModelSerializer):
         journal = self.context["journal"]
         if TradeCustomField.objects.filter(journal=journal, section=attrs["section"], label__iexact=label).exists():
             raise serializers.ValidationError({"label": "A field with this name already exists in this section."})
-        options = attrs.get("options", [])
-        if not isinstance(options, list) or len(options) > 100 or any(not isinstance(option, str) or not option.strip() or len(option) > 100 for option in options):
-            raise serializers.ValidationError({"options": "Use up to 100 non-empty options, each at most 100 characters."})
-        options = [option.strip() for option in options]
-        if len(set(options)) != len(options):
-            raise serializers.ValidationError({"options": "Each option must be unique."})
+        try:
+            options = field_options.build_new(attrs.get("options", []))
+        except field_options.OptionError as error:
+            raise serializers.ValidationError({"options": str(error)})
         if attrs.get("field_type", "text") == "select" and not options:
             raise serializers.ValidationError({"options": "Add at least one dropdown option."})
         if attrs.get("field_type", "text") != "select" and options:
@@ -231,6 +235,7 @@ class TradeSerializer(serializers.ModelSerializer):
         journal = self.context.get("journal") or getattr(self.instance, "journal", None)
         definitions = {str(field.id): field for field in TradeCustomField.objects.filter(journal=journal)}
         errors = {}
+        resolved = {}
         for key, value in values.items():
             definition = definitions.get(key)
             if definition is None:
@@ -243,13 +248,19 @@ class TradeSerializer(serializers.ModelSerializer):
                 (kind == "text" and isinstance(value, str) and len(value) <= 2000)
                 or (kind == "number" and type(value) in (int, float) and math.isfinite(value))
                 or (kind == "boolean" and isinstance(value, bool))
-                or (kind == "select" and isinstance(value, str) and (value in definition.options or (self.instance is not None and (self.instance.custom_fields or {}).get(key) == value)))
             )
+            if kind == "select":
+                # Trades store the option ID; older clients may still send the label.
+                current = (self.instance.custom_fields or {}).get(key) if self.instance is not None else None
+                option_id = field_options.resolve(definition.options, value, current)
+                valid = option_id is not None
+                if valid:
+                    resolved[key] = option_id
             if not valid:
                 errors[key] = f"Enter a valid value for {definition.label}."
         if errors:
             raise serializers.ValidationError(errors)
-        return values
+        return {**values, **resolved}
 
     def validate_status(self, value):
         if value == "OPEN":

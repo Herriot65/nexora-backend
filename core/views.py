@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 
 from .filters import TradeFilter, JournalTradeFilterBackend, TradeOrderingFilter
 from .models import Asset, EmotionTag, Journal, MistakeTag, SetupTag, Trade, TradeScreenshot, TradeCustomField
+from . import field_options
 from .pagination import JournalPagination, TradePagination
 from .permissions import IsJournalOwner
 from .serializers import (
@@ -183,13 +184,17 @@ class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
         if "options" in request.data:
             if instance.field_type != "select":
                 raise serializers.ValidationError({"options": "Only dropdown options can be edited."})
-            options = request.data["options"]
-            if not isinstance(options, list) or len(options) > 100 or any(not isinstance(option, str) or not option.strip() or len(option) > 100 for option in options):
-                raise serializers.ValidationError({"options": "Use up to 100 non-empty options, each at most 100 characters."})
-            options = [option.strip() for option in options]
-            if len({option.casefold() for option in options}) != len(options):
-                raise serializers.ValidationError({"options": "Each option must be unique."})
-            instance.options = options
+            key = str(instance.pk)
+            used = {
+                values.get(key)
+                for values in Trade.objects.filter(journal=instance.journal, custom_fields__has_key=key).values_list("custom_fields", flat=True)
+            }
+            try:
+                # Known IDs are renames, labels alone are new choices; a removed choice that
+                # trades still use is archived so their history keeps its name.
+                instance.options = field_options.merge(instance.options, request.data["options"], used)
+            except field_options.OptionError as error:
+                raise serializers.ValidationError({"options": str(error)})
             changed.append("options")
         try:
             with transaction.atomic():

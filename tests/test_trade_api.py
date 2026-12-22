@@ -379,11 +379,16 @@ def test_journal_custom_fields_round_trip_and_stay_scoped(authenticated_client, 
         created = authenticated_client.post(field_url, {"section": section, "label": f"Extra {kind}", "field_type": kind, "options": options}, format="json")
         assert created.status_code == 201
         definitions.append(created.data)
-    values = {str(definitions[0]["id"]): "Trending", str(definitions[1]["id"]): 0, str(definitions[2]["id"]): False, str(definitions[3]["id"]): "A patient entry"}
-    response = authenticated_client.post(f"/api/journals/{journal.id}/trades/", trade_payload(journal, custom_fields=values), format="json")
+    trending = definitions[0]["options"][0]
+    assert trending["label"] == "Trending" and trending["id"].startswith("o_")
+    # Older clients send the label; the server stores the option ID.
+    sent = {str(definitions[0]["id"]): "Trending", str(definitions[1]["id"]): 0, str(definitions[2]["id"]): False, str(definitions[3]["id"]): "A patient entry"}
+    values = {**sent, str(definitions[0]["id"]): trending["id"]}
+    response = authenticated_client.post(f"/api/journals/{journal.id}/trades/", trade_payload(journal, custom_fields=sent), format="json")
     assert response.status_code == 201
     url = f"/api/journals/{journal.id}/trades/{response.data['id']}/"
     assert authenticated_client.get(url).data["custom_fields"] == values
+    assert authenticated_client.patch(url, {"custom_fields": values}, format="json").data["custom_fields"] == values
     unchanged = authenticated_client.patch(url, {"notes": "Edited"}, format="json")
     assert unchanged.data["custom_fields"] == values
     cleared = authenticated_client.patch(url, {"custom_fields": {str(definitions[0]["id"]): None}}, format="json")
@@ -482,7 +487,8 @@ def test_edit_dropdown_options_preserves_history_and_scopes_access(authenticated
     url = f"/api/journals/{journal.pk}/custom-fields/{field.pk}/"
     response = authenticated_client.patch(url, {"options": [" Sideways ", "Volatile"]}, format="json")
     assert response.status_code == 200
-    assert response.data["options"] == ["Sideways", "Volatile"]
+    # "Trending" is still on a trade, so it is archived rather than dropped; "Ranging" is unused.
+    assert [(o["label"], o["archived"]) for o in response.data["options"]] == [("Sideways", False), ("Volatile", False), ("Trending", True)]
     trade.refresh_from_db()
     assert trade.custom_fields == {str(field.pk): "Trending"}
     trade_url = f"/api/journals/{journal.pk}/trades/{trade.pk}/"
@@ -547,7 +553,8 @@ def test_rename_custom_field_keeps_id_type_options_and_values(authenticated_clie
     assert response.data["id"] == field.pk
     assert response.data["label"] == "Renamed"
     assert response.data["field_type"] == kind
-    assert response.data["options"] == options
+    from core.field_options import normalize
+    assert response.data["options"] == normalize(options)
     trade.refresh_from_db()
     assert trade.custom_fields == {str(field.pk): value}
     assert authenticated_client.patch(url, {"label": "Renamed"}, format="json").status_code == 200

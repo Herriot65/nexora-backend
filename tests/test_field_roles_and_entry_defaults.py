@@ -113,4 +113,4 @@ def test_migrations_assign_roles_by_old_labels_and_copy_rating_style():
         assert Journal.objects.get(pk=journal.pk).rating_style == "stars"
         assert TradeCustomField.objects.get(pk=first.pk).label == " Exit Reason "
     finally:
-        MigrationExecutor(connection).migrate([("core", "0020_journal_entry_defaults")])
+        MigrationExecutor(connection).migrate([("core", "0021_dropdown_option_ids")])
