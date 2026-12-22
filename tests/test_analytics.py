@@ -192,7 +192,7 @@ def test_compact_history_reduces_requests_and_payload(client, journal):
     assert len(queries) <= 6  # Query count stays constant as trade count grows.
     row = compact.data["results"][0]
     assert row["analytics_only"] is True
-    assert {"notes", "screenshots", "custom_fields"}.isdisjoint(row)
+    assert {"notes", "screenshots"}.isdisjoint(row)  # Analytic custom fields stay, for Breakdown.
     full_row = next(item for item in full.data["results"] if item["id"] == row["id"]) if any(item["id"] == row["id"] for item in full.data["results"]) else client.get(f"{url}{row['id']}/").data
     for key, value in row.items():
         if key != "analytics_only":

@@ -100,15 +100,20 @@ class TradeCustomField(models.Model):
         ("execution", "Execution"), ("performance", "Performance"), ("setup", "Setup"),
         ("psychology", "Psychology"), ("notes", "Notes"), ("trade_notes", "Trade notes"),
     ]]
-    TYPE_CHOICES = [("text", "Text"), ("number", "Number"), ("select", "Dropdown"), ("boolean", "Yes / no")]
+    TYPE_CHOICES = [
+        ("text", "Text"), ("number", "Number"), ("select", "Dropdown"), ("boolean", "Checkbox"),
+        ("multiselect", "Multi-select"), ("date", "Date"), ("rating", "Rating"),
+    ]
     # A role ties a field to a built-in feature, so the trader can rename it freely.
     ROLE_CHOICES = [("exit_reason", "Exit reason"), ("side_buy", "Buy side labels"), ("side_sell", "Sell side labels")]
     PROTECTED_ROLES = {"side_buy", "side_sell"}
     journal = models.ForeignKey(Journal, on_delete=models.CASCADE, related_name="trade_custom_fields")
     section = models.CharField(max_length=20, choices=SECTION_CHOICES)
     label = models.CharField(max_length=80)
-    field_type = models.CharField(max_length=10, choices=TYPE_CHOICES, default="text")
+    field_type = models.CharField(max_length=20, choices=TYPE_CHOICES, default="text")
     options = models.JSONField(default=list, blank=True)
+    # Type settings, such as a number's format or a rating's style; see core.custom_field_types.
+    config = models.JSONField(default=dict, blank=True)
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

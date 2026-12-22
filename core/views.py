@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from .filters import TradeFilter, JournalTradeFilterBackend, TradeOrderingFilter
 from .models import Asset, EmotionTag, Journal, JournalOption, MistakeTag, SetupTag, Trade, TradeScreenshot, TradeCustomField
-from . import field_options, journal_options
+from . import custom_field_types, field_options, journal_options
 from .pagination import JournalPagination, TradePagination
 from .permissions import IsJournalOwner
 from .serializers import (
@@ -273,8 +273,8 @@ class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
 
     def patch(self, request, *args, **kwargs):
         instance = self.get_object()
-        if not request.data or set(request.data) - {"label", "options"}:
-            raise serializers.ValidationError("Only field names and dropdown options can be edited.")
+        if not request.data or set(request.data) - {"label", "options", "config"}:
+            raise serializers.ValidationError("Only field names, choices and settings can be edited.")
         changed = []
         if "label" in request.data:
             label = request.data["label"]
@@ -286,13 +286,13 @@ class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
             instance.label = label
             changed.append("label")
         if "options" in request.data:
-            if instance.field_type != "select":
-                raise serializers.ValidationError({"options": "Only dropdown options can be edited."})
+            if instance.field_type not in custom_field_types.OPTION_TYPES:
+                raise serializers.ValidationError({"options": "Only dropdown and multi-select choices can be edited."})
             key = str(instance.pk)
-            used = {
+            used = custom_field_types.used_option_ids(instance.field_type, (
                 values.get(key)
                 for values in Trade.objects.filter(journal=instance.journal, custom_fields__has_key=key).values_list("custom_fields", flat=True)
-            }
+            ))
             try:
                 # Known IDs are renames, labels alone are new choices; a removed choice that
                 # trades still use is archived so their history keeps its name.
@@ -300,6 +300,17 @@ class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
             except field_options.OptionError as error:
                 raise serializers.ValidationError({"options": str(error)})
             changed.append("options")
+        if "config" in request.data:
+            try:
+                config = custom_field_types.clean_config(instance.field_type, {**(instance.config or {}), **(request.data["config"] or {})} if isinstance(request.data["config"], dict) else request.data["config"])
+            except custom_field_types.ConfigError as error:
+                raise serializers.ValidationError({"config": str(error)})
+            if instance.field_type == "rating" and config.get("style") != (instance.config or {}).get("style", "stars") and Trade.objects.filter(journal=instance.journal, custom_fields__has_key=str(instance.pk)).exists():
+                raise serializers.ValidationError({"config": "Trades already use this rating, so its style can't change."})
+            if instance.field_type == "date" and (instance.config or {}).get("time") and not config.get("time") and Trade.objects.filter(journal=instance.journal, custom_fields__has_key=str(instance.pk)).exists():
+                raise serializers.ValidationError({"config": "Trades already hold times for this date, so the time can't be turned off."})
+            instance.config = config
+            changed.append("config")
         try:
             with transaction.atomic():
                 instance.save(update_fields=changed)
@@ -348,7 +359,7 @@ class TradeListCreateView(JournalScopedMixin, generics.ListCreateAPIView):
         )
 
         if self.request.method == "GET" and self.request.query_params.get("compact") == "1":
-            return queryset.defer("notes", "notes_document", "custom_fields")
+            return queryset.defer("notes", "notes_document")
         return queryset.prefetch_related("screenshots")
 
     def get_serializer_context(self):

@@ -2,7 +2,7 @@ import math
 
 from rest_framework import serializers
 
-from . import field_options
+from . import custom_field_types, field_options
 from .models import Asset, EmotionTag, Journal, MistakeTag, SetupTag, Trade, TradeScreenshot, TradeCustomField
 
 _UNSET = object()
@@ -111,12 +111,13 @@ class _MistakeTagBriefSerializer(serializers.ModelSerializer):
 class TradeCustomFieldSerializer(serializers.ModelSerializer):
     class Meta:
         model = TradeCustomField
-        fields = ("id", "section", "label", "field_type", "options", "role", "created_at")
+        fields = ("id", "section", "label", "field_type", "options", "config", "role", "created_at")
         read_only_fields = ("id", "created_at")
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
         data["options"] = field_options.normalize(instance.options)
+        data["config"] = {**custom_field_types.default_config(instance.field_type), **(instance.config or {})}
         return data
 
     def validate(self, attrs):
@@ -130,10 +131,15 @@ class TradeCustomFieldSerializer(serializers.ModelSerializer):
             options = field_options.build_new(attrs.get("options", []))
         except field_options.OptionError as error:
             raise serializers.ValidationError({"options": str(error)})
-        if attrs.get("field_type", "text") == "select" and not options:
+        field_type = attrs.get("field_type", "text")
+        if field_type == "select" and not options:
             raise serializers.ValidationError({"options": "Add at least one dropdown option."})
-        if attrs.get("field_type", "text") != "select" and options:
-            raise serializers.ValidationError({"options": "Options are only supported for dropdown fields."})
+        if field_type not in custom_field_types.OPTION_TYPES and options:
+            raise serializers.ValidationError({"options": "Options are only supported for dropdown and multi-select fields."})
+        try:
+            attrs["config"] = custom_field_types.clean_config(field_type, attrs.get("config"))
+        except custom_field_types.ConfigError as error:
+            raise serializers.ValidationError({"config": str(error)})
         role = attrs.get("role")
         if role:
             # Built-in roles all drive a dropdown, and each exists at most once per journal.
@@ -241,21 +247,12 @@ class TradeSerializer(serializers.ModelSerializer):
             if definition is None:
                 errors[key] = "This field does not belong to this journal."
                 continue
-            if value is None or value == "":
+            if value is None or value == "" or value == []:
                 continue
-            kind = definition.field_type
-            valid = (
-                (kind == "text" and isinstance(value, str) and len(value) <= 2000)
-                or (kind == "number" and type(value) in (int, float) and math.isfinite(value))
-                or (kind == "boolean" and isinstance(value, bool))
-            )
-            if kind == "select":
-                # Trades store the option ID; older clients may still send the label.
-                current = (self.instance.custom_fields or {}).get(key) if self.instance is not None else None
-                option_id = field_options.resolve(definition.options, value, current)
-                valid = option_id is not None
-                if valid:
-                    resolved[key] = option_id
+            current = (self.instance.custom_fields or {}).get(key) if self.instance is not None else None
+            valid, stored = custom_field_types.clean_value(definition, value, current)
+            if valid and stored != value:
+                resolved[key] = stored
             if not valid:
                 errors[key] = f"Enter a valid value for {definition.label}."
         if errors:
@@ -333,4 +330,19 @@ class AnalyticsTradeSerializer(TradeSerializer):
 
     class Meta(TradeSerializer.Meta):
         fields = tuple(field for field in TradeSerializer.Meta.fields
-                       if field not in {"notes", "notes_document", "custom_fields", "screenshots"}) + ("analytics_only",)
+                       if field not in {"notes", "notes_document", "screenshots"}) + ("analytics_only",)
+
+    def _analytic_keys(self):
+        # Breakdown reads number, choice, checkbox, rating and date fields; text stays out of history reads.
+        if "_analytic_keys" not in self.context:
+            journal = self.context.get("journal")
+            self.context["_analytic_keys"] = {
+                str(pk) for pk in TradeCustomField.objects.filter(journal=journal, field_type__in=custom_field_types.ANALYTIC_TYPES).values_list("pk", flat=True)
+            } if journal else set()
+        return self.context["_analytic_keys"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        keys = self._analytic_keys()
+        data["custom_fields"] = {key: value for key, value in (data.get("custom_fields") or {}).items() if key in keys}
+        return data
