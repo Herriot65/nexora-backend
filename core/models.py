@@ -123,6 +123,37 @@ class TradeCustomField(models.Model):
         return f"{self.section}: {self.label}"
 
 
+class JournalOption(models.Model):
+    """A choice in a journal's trend, session or timeframe list.
+
+    Trades keep storing ``value``, which never changes; the trader sees ``label``, which can be
+    renamed, so a rename never splits history. Removing a choice archives it.
+    """
+    KIND_CHOICES = [("timeframe", "Timeframe"), ("trend", "Trend"), ("session", "Session")]
+    MAX_LENGTH = {"timeframe": 10, "trend": 20, "session": 50}
+    TRADE_FIELDS = {
+        "timeframe": ("reference_timeframe", "opportunity_timeframe", "entry_timeframe"),
+        "trend": ("trend_direction",),
+        "session": ("session",),
+    }
+    journal = models.ForeignKey(Journal, on_delete=models.CASCADE, related_name="list_options")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    value = models.CharField(max_length=50)
+    label = models.CharField(max_length=50)
+    position = models.PositiveIntegerField(default=0)
+    is_archived = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["kind", "position", "id"]
+        constraints = [
+            models.UniqueConstraint(Lower("value"), "journal", "kind", name="unique_journal_option_value"),
+        ]
+
+    def __str__(self):
+        return f"{self.kind}: {self.label}"
+
+
 class Trade(models.Model):
     class TrendDirection(models.TextChoices):
         BULLISH = "BULLISH", "Bullish"

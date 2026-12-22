@@ -21,7 +21,7 @@ def test_existing_journal_history_survives_archive_field_migration():
     related=[(type(item),item.pk,type(item).objects.values().get(pk=item.pk)) for item in [field,shot,draft,task]]
     before_journal = Journal.objects.values().get(pk=journal.pk)
     before_trade = Trade.objects.values().get(pk=trade.pk)
-    latest = [("core", "0021_dropdown_option_ids")]
+    latest = [("core", "0022_journal_options")]
     try:
         MigrationExecutor(connection).migrate([("core", "0017_cloud_drafts_and_upload_ids")])
         MigrationExecutor(connection).migrate(latest)

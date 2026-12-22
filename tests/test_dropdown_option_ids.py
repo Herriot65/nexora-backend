@@ -112,7 +112,7 @@ def test_migration_converts_options_and_trade_values_and_reverses_cleanly():
     orphan = TradeFactory(journal=journal, custom_fields={key: "Old choice", empty_key: "Loose"})
     blank = TradeFactory(journal=journal, custom_fields={key: None})
     before = {trade.pk: dict(trade.custom_fields) for trade in [kept, orphan, blank]}
-    latest = [("core", "0021_dropdown_option_ids")]
+    latest = [("core", "0022_journal_options")]
     try:
         MigrationExecutor(connection).migrate([("core", "0020_journal_entry_defaults")])
         TradeCustomField.objects.filter(pk=field.pk).update(options=["Trending", "Ranging"])

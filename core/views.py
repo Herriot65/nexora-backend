@@ -1,7 +1,7 @@
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction, IntegrityError
-from django.db.models import ProtectedError, Case, When, F, Value, FloatField, ExpressionWrapper
+from django.db.models import ProtectedError, Case, When, F, Q, Value, FloatField, ExpressionWrapper
 from django.shortcuts import get_object_or_404
 from rest_framework import filters, generics, status, viewsets, serializers
 from rest_framework.parsers import MultiPartParser, JSONParser
@@ -10,8 +10,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .filters import TradeFilter, JournalTradeFilterBackend, TradeOrderingFilter
-from .models import Asset, EmotionTag, Journal, MistakeTag, SetupTag, Trade, TradeScreenshot, TradeCustomField
-from . import field_options
+from .models import Asset, EmotionTag, Journal, JournalOption, MistakeTag, SetupTag, Trade, TradeScreenshot, TradeCustomField
+from . import field_options, journal_options
 from .pagination import JournalPagination, TradePagination
 from .permissions import IsJournalOwner
 from .serializers import (
@@ -142,6 +142,110 @@ class SetupTagListCreateView(CatalogListCreateView):
 class SetupTagDetailView(CatalogDetailView):
     serializer_class = SetupTagSerializer
     model = SetupTag
+
+
+def _option_data(option):
+    return {"id": option.id, "kind": option.kind, "value": option.value, "label": option.label,
+            "position": option.position, "is_archived": option.is_archived}
+
+
+def _clean_option_label(kind, label):
+    limit = JournalOption.MAX_LENGTH[kind]
+    if not isinstance(label, str) or not label.strip() or len(label.strip()) > limit or label.strip() == "__not_set__":
+        raise serializers.ValidationError({"label": f"Enter a name of 1–{limit} characters."})
+    return label.strip()
+
+
+def _clash(journal, kind, text, exclude=None):
+    """Another choice of this kind already uses this text as its value or its name."""
+    others = JournalOption.objects.filter(journal=journal, kind=kind, is_archived=False)
+    if exclude is not None:
+        others = others.exclude(pk=exclude.pk)
+    return others.filter(Q(value__iexact=text) | Q(label__iexact=text)).exists()
+
+
+class JournalOptionListCreateView(JournalScopedMixin, APIView):
+    """
+    GET  /api/journals/{id}/options/?kind=trend  — the journal's choices (archived ones included)
+    POST /api/journals/{id}/options/             — {kind, label, value?}: add a choice
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, journal_id):
+        journal = self.get_journal()
+        journal_options.sync(journal)
+        options = JournalOption.objects.filter(journal=journal)
+        kind = request.query_params.get("kind")
+        if kind:
+            if kind not in JournalOption.MAX_LENGTH:
+                raise serializers.ValidationError({"kind": "Use timeframe, trend or session."})
+            options = options.filter(kind=kind)
+        return Response([_option_data(option) for option in options])
+
+    def post(self, request, journal_id):
+        journal = self.get_journal()
+        journal_options.sync(journal)
+        kind = request.data.get("kind")
+        if kind not in JournalOption.MAX_LENGTH:
+            raise serializers.ValidationError({"kind": "Use timeframe, trend or session."})
+        label = _clean_option_label(kind, request.data.get("label"))
+        value = request.data.get("value") or label
+        if not isinstance(value, str) or not value.strip():
+            raise serializers.ValidationError({"value": "Enter a value."})
+        value = value.strip()[: JournalOption.MAX_LENGTH[kind]]
+        with transaction.atomic():
+            existing = JournalOption.objects.select_for_update().filter(journal=journal, kind=kind, value__iexact=value).first()
+            if existing is not None:
+                if not existing.is_archived:
+                    raise serializers.ValidationError({"label": "This option already exists."})
+                # Adding back a removed choice restores it, so its old trades join it again.
+                existing.is_archived = False
+                existing.label = label
+                existing.position = journal_options.next_position(journal, kind)
+                existing.save(update_fields=["is_archived", "label", "position"])
+                return Response(_option_data(existing))
+            if _clash(journal, kind, label):
+                raise serializers.ValidationError({"label": "This option already exists."})
+            if JournalOption.objects.filter(journal=journal, kind=kind, is_archived=False).count() >= 100:
+                raise serializers.ValidationError({"label": "Use up to 100 options."})
+            option = JournalOption.objects.create(journal=journal, kind=kind, value=value, label=label,
+                                                  position=journal_options.next_position(journal, kind))
+        return Response(_option_data(option), status=status.HTTP_201_CREATED)
+
+
+class JournalOptionDetailView(JournalScopedMixin, APIView):
+    """PATCH /api/journals/{id}/options/{pk}/ — {label?, position?, is_archived?}. Choices are never deleted."""
+
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request, journal_id, pk):
+        journal = self.get_journal()
+        option = get_object_or_404(JournalOption, pk=pk, journal=journal)
+        if not request.data or set(request.data) - {"label", "position", "is_archived"}:
+            raise serializers.ValidationError("Only the name, position and archived state can be changed.")
+        changed = []
+        if "label" in request.data:
+            label = _clean_option_label(option.kind, request.data["label"])
+            if _clash(journal, option.kind, label, exclude=option):
+                raise serializers.ValidationError({"label": "This option already exists."})
+            option.label = label
+            changed.append("label")
+        if "position" in request.data:
+            position = request.data["position"]
+            if type(position) is not int or not 0 <= position <= 10000:
+                raise serializers.ValidationError({"position": "Enter a position from 0 to 10000."})
+            option.position = position
+            changed.append("position")
+        if "is_archived" in request.data:
+            if not isinstance(request.data["is_archived"], bool):
+                raise serializers.ValidationError({"is_archived": "Use true or false."})
+            if not request.data["is_archived"] and _clash(journal, option.kind, option.label, exclude=option):
+                raise serializers.ValidationError({"label": "This option already exists."})
+            option.is_archived = request.data["is_archived"]
+            changed.append("is_archived")
+        option.save(update_fields=changed)
+        return Response(_option_data(option))
 
 
 class TradeCustomFieldListCreateView(CatalogListCreateView):
