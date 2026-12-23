@@ -13,7 +13,8 @@ Step 1 of the field model plan. Renaming a field must never disconnect it from a
 | `side_sell` | Sell labels in the side picker | No |
 
 - `POST /api/journals/<id>/custom-fields/` accepts `role` for a `select` field. Each role exists at most once per journal.
-- `PATCH` still edits only `label` and `options`; the role cannot change.
+- `PATCH` edits `label`, `options` and `config`; the role cannot change.
+- `PATCH` with `field_type` changes the type of a field without a role and converts the values its trades hold, all or nothing. If some values don't fit, nothing changes and the answer is a 409 with `lost`, the number of trades affected; repeat it with `clear_values: true` to clear them. It also takes `label`, `options`, `config` and `value` (the open form's unsaved value, returned converted). An Images field must be emptied first.
 - Migration `0019` gives the role to the oldest `select` field whose trimmed label is "Exit reason", "BUY side labels" or "SELL side labels" (any case). Labels are untouched, so a frontend that still matches by label keeps working. Reversing it clears the roles.
 
 ## Journal entry defaults
