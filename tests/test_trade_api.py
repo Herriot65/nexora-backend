@@ -561,6 +561,6 @@ def test_rename_custom_field_keeps_id_type_options_and_values(authenticated_clie
     TradeCustomField.objects.create(journal=journal, section="setup", label="Duplicate", field_type="text")
     for label in ["duplicate", " ", "a" * 81, None, 123]:
         assert authenticated_client.patch(url, {"label": label}, format="json").status_code == 400
-    assert authenticated_client.patch(url, {"field_type": "text"}, format="json").status_code == 400
+    assert authenticated_client.patch(url, {"field_type": "unknown"}, format="json").status_code == 400
     foreign = TradeCustomField.objects.create(journal=JournalFactory(), section="setup", label="Private", field_type="text")
     assert authenticated_client.patch(f"/api/journals/{journal.pk}/custom-fields/{foreign.pk}/", {"label": "No access"}, format="json").status_code == 404

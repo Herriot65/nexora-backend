@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from .filters import TradeFilter, JournalTradeFilterBackend, TradeOrderingFilter
 from .models import Asset, EmotionTag, Journal, JournalOption, MistakeTag, SetupTag, Trade, TradeScreenshot, TradeCustomField
-from . import custom_field_types, field_options, journal_options
+from . import custom_field_types, field_conversion, field_options, journal_options
 from .pagination import JournalPagination, TradePagination
 from .permissions import IsJournalOwner
 from .serializers import (
@@ -273,6 +273,8 @@ class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
 
     def patch(self, request, *args, **kwargs):
         instance = self.get_object()
+        if isinstance(request.data, dict) and "field_type" in request.data:
+            return self.change_type(instance, request.data)
         if not request.data or set(request.data) - {"label", "options", "config"}:
             raise serializers.ValidationError("Only field names, choices and settings can be edited.")
         changed = []
@@ -317,6 +319,80 @@ class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
         except IntegrityError:
             raise serializers.ValidationError({"label": "A field with this name already exists in this section."})
         return Response(self.get_serializer(instance).data)
+
+    def change_type(self, instance, data):
+        """Give the field another type and convert the values its trades hold, all or nothing.
+
+        Values that don't fit the new type are only cleared with ``clear_values``; without it the
+        answer is a 409 with their count. ``value`` is the unsaved value in an open trade form; its
+        converted form comes back so the form can go on.
+        """
+        if set(data) - {"field_type", "label", "options", "config", "value", "clear_values"}:
+            raise serializers.ValidationError("Only field names, types, choices and settings can be edited.")
+        field_type, clear = data["field_type"], data.get("clear_values", False)
+        if field_type not in dict(TradeCustomField.TYPE_CHOICES):
+            raise serializers.ValidationError({"field_type": "Pick a valid field type."})
+        if not isinstance(clear, bool):
+            raise serializers.ValidationError({"clear_values": "Send true or false."})
+        with transaction.atomic():
+            instance = TradeCustomField.objects.select_for_update().get(pk=instance.pk)
+            if instance.field_type == field_type:
+                raise serializers.ValidationError({"field_type": "This field already has this type."})
+            if instance.role:
+                raise serializers.ValidationError({"field_type": "This field is built in, so its type can't change."})
+            if instance.field_type == "files" and TradeScreenshot.objects.filter(trade__journal=instance.journal, section=f"field:{instance.pk}").exists():
+                raise serializers.ValidationError({"field_type": "Remove this field's images from your trades before changing its type."})
+            label = data.get("label", instance.label)
+            if not isinstance(label, str) or not 1 <= len(label.strip()) <= 80:
+                raise serializers.ValidationError({"label": "Enter a field name of 1–80 characters."})
+            label = label.strip()
+            if TradeCustomField.objects.filter(journal=instance.journal, section=instance.section, label__iexact=label).exclude(pk=instance.pk).exists():
+                raise serializers.ValidationError({"label": "A field with this name already exists in this section."})
+            try:
+                config = custom_field_types.clean_config(field_type, data.get("config"))
+                if field_type == "formula" and not config.get("expression"):
+                    raise custom_field_types.ConfigError("Write the formula.")
+            except custom_field_types.ConfigError as error:
+                raise serializers.ValidationError({"config": str(error)})
+            new_options = data.get("options", [])
+            if field_type not in custom_field_types.OPTION_TYPES and new_options:
+                raise serializers.ValidationError({"options": "Options are only supported for dropdown and multi-select fields."})
+            both_choices = {instance.field_type, field_type} <= custom_field_types.OPTION_TYPES
+            try:
+                # Between the two choice types the choices and their IDs carry over as they are.
+                options = field_options.normalize(instance.options) if both_choices else field_options.build_new(new_options)
+            except field_options.OptionError as error:
+                raise serializers.ValidationError({"options": str(error)})
+
+            converter = field_conversion.Converter(instance, field_type, config, options)
+            key, lost, trades = str(instance.pk), 0, []
+            for trade in Trade.objects.select_for_update().filter(journal=instance.journal, custom_fields__has_key=key).order_by("id").only("id", "custom_fields"):
+                values = dict(trade.custom_fields)
+                old = values.pop(key)
+                if old not in (None, "", []):
+                    converted = converter.convert(old)
+                    if converted is None:
+                        lost += 1
+                    else:
+                        values[key] = converted
+                trade.custom_fields = values
+                trades.append(trade)
+            open_value = data.get("value")
+            converted_open = None if open_value in (None, "", []) else converter.convert(open_value)
+            if not lost and open_value not in (None, "", []) and converted_open is None and instance.field_type != "formula":
+                lost = 1
+            if lost and not clear:
+                return Response({"detail": "Some saved values don't fit the new type.", "lost": lost}, status=status.HTTP_409_CONFLICT)
+            if field_type == "select" and not field_options.active(options):
+                raise serializers.ValidationError({"options": "Add at least one dropdown option."})
+            instance.label, instance.field_type, instance.config, instance.options = label, field_type, config, options
+            try:
+                with transaction.atomic():
+                    instance.save(update_fields=["label", "field_type", "config", "options"])
+            except IntegrityError:
+                raise serializers.ValidationError({"label": "A field with this name already exists in this section."})
+            Trade.objects.bulk_update(trades, ["custom_fields"], batch_size=200)
+        return Response({**self.get_serializer(instance).data, "value": converted_open})
 
     def perform_destroy(self, instance):
         if instance.role in TradeCustomField.PROTECTED_ROLES:
