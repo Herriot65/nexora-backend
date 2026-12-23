@@ -94,6 +94,31 @@ def test_date_with_and_without_time(client, journal):
 
 
 @pytest.mark.django_db
+def test_date_with_an_end(client, journal):
+    day = make_field(client, journal, "date")
+    assert day["config"] == {"time": False, "end": False}
+    assert save(client, journal, day, "2026-06-01/2026-06-05").status_code == 400
+    make_field(client, journal, "date", label="Bad", status=400, config={"end": "yes"})
+    url = f"/api/journals/{journal.pk}/custom-fields/{day['id']}/"
+    response = client.patch(url, {"config": {"end": True}}, format="json")
+    assert response.data["config"] == {"time": False, "end": True}
+    # The end is optional, so dates saved before it stay valid, and it can be turned off again.
+    assert save(client, journal, day, "2026-06-01").status_code == 201
+    assert client.patch(url, {"config": {"end": False}}, format="json").status_code == 200
+    assert client.patch(url, {"config": {"end": True}}, format="json").status_code == 200
+    assert save(client, journal, day, "2026-06-01/2026-06-05").status_code == 201
+    assert save(client, journal, day, "2026-06-01/2026-06-01").status_code == 201
+    for bad in ("2026-06-05/2026-06-01", "2026-06-01/", "/2026-06-01", "2026-06-01/2026-06-02/2026-06-03", "2026-06-01/2026-06-02T10:00"):
+        assert save(client, journal, day, bad).status_code == 400, bad
+    # Trades now hold an end, so it stays on.
+    assert client.patch(url, {"config": {"end": False}}, format="json").status_code == 400
+    both = make_field(client, journal, "date", label="Event", config={"time": True, "end": True})
+    assert save(client, journal, both, "2026-06-01T10:30/2026-06-01T12:00").status_code == 201
+    assert save(client, journal, both, "2026-06-01/2026-06-01T12:00").status_code == 201
+    assert save(client, journal, both, "2026-06-01T12:00/2026-06-01T10:30").status_code == 400
+
+
+@pytest.mark.django_db
 def test_checkbox_and_options_only_on_choice_fields(client, journal):
     checkbox = make_field(client, journal, "boolean")
     assert save(client, journal, checkbox, True).status_code == 201

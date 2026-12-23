@@ -311,6 +311,11 @@ class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
                 raise serializers.ValidationError({"config": "Trades already use this rating, so its style can't change."})
             if instance.field_type == "date" and (instance.config or {}).get("time") and not config.get("time") and Trade.objects.filter(journal=instance.journal, custom_fields__has_key=str(instance.pk)).exists():
                 raise serializers.ValidationError({"config": "Trades already hold times for this date, so the time can't be turned off."})
+            if instance.field_type == "date" and (instance.config or {}).get("end") and not config.get("end"):
+                key = str(instance.pk)
+                held = Trade.objects.filter(journal=instance.journal, custom_fields__has_key=key).values_list("custom_fields", flat=True)
+                if any("/" in str(values.get(key)) for values in held):
+                    raise serializers.ValidationError({"config": "Trades already have an end date here, so it can't be turned off."})
             instance.config = config
             changed.append("config")
         try:

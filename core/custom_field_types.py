@@ -37,7 +37,7 @@ def default_config(field_type):
         "formula": {"expression": "", "format": "plain", "decimals": 2},
         "number": {"format": "plain", "decimals": 2},
         "rating": {"style": "stars"},
-        "date": {"time": False},
+        "date": {"time": False, "end": False},
     }.get(field_type, {})
 
 
@@ -76,7 +76,10 @@ def clean_config(field_type, raw):
         time = raw.get("time", config["time"])
         if not isinstance(time, bool):
             raise ConfigError("Say whether the date includes a time.")
-        return {"time": time}
+        end = raw.get("end", config["end"])
+        if not isinstance(end, bool):
+            raise ConfigError("Say whether the date includes an end date.")
+        return {"time": time, "end": end}
     return config
 
 
@@ -136,8 +139,16 @@ def clean_value(definition, value, current=None):
         return ok, list(dict.fromkeys(value)) if ok else None
     if kind == "date":
         # A field that gained a time still accepts the plain dates saved before.
-        ok = isinstance(value, str) and bool(_DATE.match(value) or (config.get("time") and _DATETIME.match(value)))
-        return ok, value
+        # With an end, the value is an ISO 8601 interval: "2026-12-01/2026-12-05". The end stays optional.
+        if not isinstance(value, str):
+            return False, None
+        parts = value.split("/")
+        if len(parts) > (2 if config.get("end") else 1):
+            return False, None
+        if not all(_DATE.match(part) or (config.get("time") and _DATETIME.match(part)) for part in parts):
+            return False, None
+        moments = [part if "T" in part else f"{part}T00:00" for part in parts]
+        return moments == sorted(moments), value
     return False, None
 
 

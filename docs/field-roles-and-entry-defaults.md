@@ -32,3 +32,5 @@ Money units need a starting capital above zero. The entry form starts from these
 `PATCH /api/auth/me/` with `entry_order_update: {journal_id, order}` saves the entry form's field order for one journal in `entry_configuration.orders`. Order items are core field keys, `screenshots`, `trade-exit-reason` or `custom-<id>`, each once, at most 200. Saving a layout for future journals also copies that journal's order to `entry_configuration.default_order`.
 
 Older clients ignore all of these fields, so the live site keeps working while frontend and backend ship separately.
+
+A `date` field has two settings, both off by default: `time` and `end`. With `end`, a trade may store an ISO 8601 interval such as `2026-12-01/2026-12-05` (start first, end optional); without it, one date. `end` can't be turned off while a trade holds an end date. Breakdown groups an interval by its start.
