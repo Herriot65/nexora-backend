@@ -131,8 +131,11 @@ def clean_value(definition, value, current=None):
             return False, None
         return True, value
     if kind == "files":
-        # Screenshot IDs of this trade's files for the field; the images themselves live in TradeScreenshot.
-        ok = isinstance(value, list) and len(value) <= MAX_FILES and all(type(item) is int and item > 0 for item in value)
+        # Screenshot IDs of this trade's uploads for the field (the images live in TradeScreenshot),
+        # or https links to images kept elsewhere, such as a chart snapshot.
+        ok = isinstance(value, list) and len(value) <= MAX_FILES and all(
+            (type(item) is int and item > 0) or (isinstance(item, str) and item.startswith("https://") and bool(_URL.match(item)))
+            for item in value)
         return ok, list(dict.fromkeys(value)) if ok else None
     if kind == "date":
         # A field that gained a time still accepts the plain dates saved before.

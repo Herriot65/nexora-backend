@@ -129,6 +129,12 @@ def test_link_long_text_and_image_fields(client, journal):
     response = save(client, journal, images, [3, 3, 5])
     assert response.status_code == 201 and response.data["custom_fields"][str(images["id"])] == [3, 5]
     assert save(client, journal, images, ["x"]).status_code == 400
+    # Image links sit beside uploads; only https links are kept.
+    chart = "https://www.tradingview.com/x/abc.png"
+    response = save(client, journal, images, [3, chart, chart])
+    assert response.status_code == 201 and response.data["custom_fields"][str(images["id"])] == [3, chart]
+    assert save(client, journal, images, ["http://example.com/a.png"]).status_code == 400
+    assert save(client, journal, images, ["javascript:alert(1)"]).status_code == 400
     # Long text and images stay out of history reads; links too, since Breakdown can't group by them.
     rows = client.get(f"/api/journals/{journal.pk}/trades/?compact=1").data["results"]
     assert all(set(row["custom_fields"]).isdisjoint({str(link["id"]), str(note["id"]), str(images["id"])}) for row in rows)
