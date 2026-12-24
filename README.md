@@ -105,7 +105,7 @@ Test factories live in `tests/factories.py` (Factory Boy). Use them for all test
 
 **Break-even threshold** — Every analytics classification (WIN / LOSS / BE) respects the journal's `break_even_value` and `break_even_method` settings. Both "ratio" (pnl_r units) and "profit" (monetary, converted via `starting_capital`) methods are supported.
 
-**Status is nullable on Trade** — `null` means auto-derive: `pnl_r > threshold` → WIN, `< -threshold` → LOSS, within threshold → BE, no exit → OPEN. OPEN cannot be set manually.
+**Status is nullable on Trade** — `null` means auto-derive: `pnl_r > threshold` → WIN, `< -threshold` → LOSS, within threshold → BE, no PnL and no exit → OPEN. An exit date or a PnL closes a trade; an exit without a PnL reads as UNKNOWN and stays out of results. OPEN cannot be set manually.
 
 ---
 

@@ -125,11 +125,16 @@ def test_trade_level_realized_drawdown_is_not_bucket_drawdown():
     assert data['metrics']['total_r']==1
     assert data['normalized_max_drawdown_r']==-4
     assert len(data['series'])==1 and data['series'][0]['cumulative_r']==1
+    # A PnL closes a trade without an exit; it is placed at its entry, before these exits.
     trade(journal,100,closed=False)
-    assert client.get('/api/dashboard/summary/').data['metrics']['total_r']==1
-    # Existing journal summary semantics/thresholds are not modified by global reads.
+    data=client.get('/api/analytics/performance/?period=daily').data
+    assert data['metrics']['total_r']==101 and data['metrics']['open_count']==0
+    assert [row['total_r'] for row in data['series']]==[100,1]
+    assert data['normalized_max_drawdown_r']==-4
+    assert client.get('/api/trades/?status=OPEN').data['count']==0
+    # Journal summaries follow the same rule.
     scoped=client.get(f'/api/journals/{journal.pk}/dashboard/summary/').data
-    assert scoped['total_r']==1
+    assert scoped['total_r']==101
 
 
 @pytest.mark.django_db

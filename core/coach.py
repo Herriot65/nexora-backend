@@ -13,7 +13,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
 
 from .coach_scope import PERIODS, STATUSES, resolve_scope, scope_label
-from .services import be_threshold_r, effective_trade_status, filter_trade_status, get_dashboard_summary
+from .services import CLOSED, be_threshold_r, effective_trade_status, filter_trade_status, get_dashboard_summary
 
 logger = logging.getLogger(__name__)
 SECTIONS = ("statistics", "strengths", "mistakes", "goals", "actions")
@@ -118,7 +118,7 @@ def tools_for(journal, config, now=None):
         trades = trades.filter(pk=config["trade_id"])
     scope = config.get("trade_status", "all")
     if scope == "closed":
-        trades = trades.filter(exit_datetime__isnull=False, pnl_r__isnull=False)
+        trades = trades.filter(CLOSED)
     elif scope in {"WIN", "LOSS", "BE", "OPEN"}:
         trades = filter_trade_status(trades, scope, journal)
     if period == "recent":

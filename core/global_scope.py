@@ -43,7 +43,7 @@ def resolve_scope(request, *, performance=False):
         for name, condition in _status_filters(be_threshold_r(journal)).items():
             groups[name] |= Q(journal_id=journal.pk) & condition
     qs = qs.annotate(scope_status=Case(
-        When(exit_datetime__isnull=True, then=Value("OPEN")),
+        When(exit_datetime__isnull=True, pnl_r__isnull=True, then=Value("OPEN")),
         When(pnl_r__isnull=True, then=Value("UNKNOWN")),
         When(groups["wins"], then=Value("WIN")),
         When(groups["losses"], then=Value("LOSS")),

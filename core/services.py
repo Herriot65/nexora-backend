@@ -24,9 +24,15 @@ def _number(value: Decimal | int | float | None) -> float:
     return round(float(value or 0), 2)
 
 
+# An exit date or a PnL is enough to close a trade; it is open while both are missing.
+CLOSED = Q(exit_datetime__isnull=False) | Q(pnl_r__isnull=False)
+# Only a recorded PnL can count in results, with or without an exit date.
+HAS_RESULT = Q(pnl_r__isnull=False)
+
+
 def _closed_trades(queryset: QuerySet[Trade]) -> QuerySet[Trade]:
-    """Trades that have been closed (exit recorded and pnl_r set)."""
-    return queryset.filter(exit_datetime__isnull=False, pnl_r__isnull=False)
+    """Closed trades with a result (pnl_r set); an exit date is not needed."""
+    return queryset.filter(HAS_RESULT)
 
 
 def be_threshold_r(journal: Journal) -> Decimal:
@@ -80,8 +86,9 @@ def _effective_be(qs: QuerySet[Trade], threshold: Decimal = Decimal("0")) -> Que
 
 
 def effective_trade_status(trade, journal=None):
-    if trade.exit_datetime is None or trade.pnl_r is None:
-        return "OPEN"
+    if trade.pnl_r is None:
+        # An exit without a PnL is closed, but there is no result to classify.
+        return "OPEN" if trade.exit_datetime is None else "UNKNOWN"
     return trade.status or _auto_status(trade.pnl_r, be_threshold_r(journal or trade.journal))
 
 
@@ -90,7 +97,7 @@ def filter_trade_status(queryset, value, journal):
     if not value:
         return queryset
     if value == "OPEN":
-        return queryset.filter(Q(exit_datetime__isnull=True) | Q(pnl_r__isnull=True))
+        return queryset.exclude(CLOSED)
     closed = _closed_trades(queryset)
     classify = {"WIN": _effective_win, "LOSS": _effective_loss, "BE": _effective_be}[value]
     return classify(closed, be_threshold_r(journal))
@@ -116,7 +123,7 @@ def get_dashboard_summary(
     queryset: QuerySet[Trade], threshold: Decimal = Decimal("0")
 ) -> dict[str, float | int | None]:
     # Aggregate in one round trip; preserve open-trade counts and manual statuses.
-    closed_filter = Q(exit_datetime__isnull=False, pnl_r__isnull=False)
+    closed_filter = HAS_RESULT
     classification = _status_filters(threshold)
     aggregates = queryset.aggregate(
         total_trades=Count("pk"),

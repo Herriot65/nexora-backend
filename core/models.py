@@ -199,7 +199,7 @@ class Trade(models.Model):
     emotions = models.ManyToManyField(EmotionTag, through="TradeEmotion")
     mistakes = models.ManyToManyField(MistakeTag, through="TradeMistake", blank=True)
 
-    # null = auto-derive (pnl_r > 0 → WIN, < 0 → LOSS, == 0 → BE, no exit → OPEN)
+    # null = auto-derive (pnl_r > 0 → WIN, < 0 → LOSS, == 0 → BE, no pnl_r and no exit → OPEN)
     status = models.CharField(max_length=10, choices=Status.choices, null=True, blank=True)
     notes = models.TextField(null=True, blank=True)
     notes_document = models.JSONField(default=dict, blank=True)

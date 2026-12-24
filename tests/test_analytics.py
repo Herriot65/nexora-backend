@@ -33,8 +33,11 @@ def test_dashboard_summary_calculations(client, user, journal):
     TradeFactory(journal=journal, status="WIN", pnl_r=Decimal("2.00"), entry_datetime=dt("2026-06-01T10:00:00Z"), exit_datetime=dt("2026-06-01T11:00:00Z"))
     TradeFactory(journal=journal, status="LOSS", pnl_r=Decimal("-1.00"), entry_datetime=dt("2026-06-02T10:00:00Z"), exit_datetime=dt("2026-06-02T11:00:00Z"))
     TradeFactory(journal=journal, status="BE", pnl_r=Decimal("0.00"), entry_datetime=dt("2026-06-03T10:00:00Z"), exit_datetime=dt("2026-06-03T11:00:00Z"))
-    # Open trade (no exit_datetime) — excluded from analytics
-    TradeFactory(journal=journal, pnl_r=Decimal("5.00"), exit_datetime=None, entry_datetime=dt("2026-06-04T10:00:00Z"))
+    # A PnL closes a trade without an exit date
+    TradeFactory(journal=journal, status="WIN", pnl_r=Decimal("5.00"), exit_datetime=None, entry_datetime=dt("2026-06-04T10:00:00Z"))
+    # Open (no exit, no PnL) and closed without a result: neither counts in results
+    TradeFactory(journal=journal, pnl_r=None, exit_datetime=None)
+    TradeFactory(journal=journal, pnl_r=None)
     # Different journal — excluded
     TradeFactory(status="WIN", pnl_r=Decimal("99.00"))
 
@@ -43,12 +46,12 @@ def test_dashboard_summary_calculations(client, user, journal):
     assert response.status_code == 200
     assert response.data == {
         "has_data": True,
-        "total_trades": 4,  # 3 closed + 1 open
-        "win_rate": 33.33,
-        "total_r": 1.0,
-        "profit_factor": 2.0,
+        "total_trades": 6,
+        "win_rate": 50.0,
+        "total_r": 6.0,
+        "profit_factor": 7.0,
         "max_drawdown_r": -1.0,
-        "average_r": 0.33,
+        "average_r": 1.5,
     }
 
 

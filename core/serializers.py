@@ -263,7 +263,7 @@ class TradeSerializer(serializers.ModelSerializer):
 
     def validate_status(self, value):
         if value == "OPEN":
-            raise serializers.ValidationError("OPEN cannot be set manually; it is derived from exit_datetime.")
+            raise serializers.ValidationError("OPEN cannot be set manually; a trade is open until it has an exit date or a PnL.")
         return value
 
     def validate(self, attrs):

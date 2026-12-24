@@ -360,13 +360,15 @@ def test_status_filters_follow_be_rule_manual_overrides_and_open_trades(authenti
         TradeFactory(journal=journal, pnl_r=Decimal(value), status=None)
     TradeFactory(journal=journal, pnl_r=Decimal("0.1"), status="WIN")
     TradeFactory(journal=journal, pnl_r=None, exit_datetime=None)
-    TradeFactory(journal=journal, pnl_r=Decimal("1"), exit_datetime=None)
+    TradeFactory(journal=journal, pnl_r=Decimal("1"), exit_datetime=None)  # A PnL alone closes the trade
+    TradeFactory(journal=journal, pnl_r=None)  # So does an exit alone, without a result
     url = f"/api/journals/{journal.id}/trades/"
-    for status, count in [("WIN", 2), ("LOSS", 1), ("BE", 2), ("OPEN", 2)]:
+    for status, count in [("WIN", 3), ("LOSS", 1), ("BE", 2), ("OPEN", 1)]:
         response = authenticated_client.get(url, {"status": status})
         assert response.status_code == 200
         assert response.data["count"] == count
         assert all(row["effective_status"] == status for row in response.data["results"])
+    assert [row["effective_status"] for row in authenticated_client.get(url).data["results"]].count("UNKNOWN") == 1
     assert authenticated_client.get(url, {"status": "not-a-status"}).status_code == 400
 
 
