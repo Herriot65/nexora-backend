@@ -27,7 +27,10 @@ class Converter:
     ``options`` starts as the new field's choices and gains one for each distinct text that needs it.
     """
 
-    def __init__(self, definition, field_type, config, options):
+    def __init__(self, definition, field_type, config, options, keep_ids=True):
+        # ``keep_ids`` is for one field changing type: its choice IDs carry over between the two
+        # choice types. A built-in field's values move to a new field, so they go by label instead.
+        self.keep_ids = keep_ids
         self.old_type = definition.field_type
         self.old_labels = {item["id"]: item["label"] for item in field_options.normalize(definition.options)}
         self.new_type = field_type
@@ -66,10 +69,12 @@ class Converter:
         kind = self.new_type
         if kind in {"files", "formula"} or self.old_type in {"files", "formula"}:
             return None
-        if self.old_type == "select" and kind == "multiselect":
+        if self.keep_ids and self.old_type == "select" and kind == "multiselect":
             return [value]
-        if self.old_type == "multiselect" and kind == "select":
+        if self.keep_ids and self.old_type == "multiselect" and kind == "select":
             return value[0] if isinstance(value, list) and len(value) == 1 else None
+        if self.old_type == "multiselect" and kind == "select" and not (isinstance(value, list) and len(value) == 1):
+            return None
         texts = [text for text in self._texts(value) if text]
         if not texts:
             return None

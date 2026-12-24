@@ -31,6 +31,7 @@ from .views import (
     JournalOptionListCreateView,
     JournalOptionDetailView,
     TradeCustomFieldDeleteView,
+    TradeCustomFieldFromBuiltInView,
     TradeScreenshotView,
     WinLossDistributionView,
 )
@@ -50,6 +51,7 @@ journal_nested = [
     path("options/", JournalOptionListCreateView.as_view(), name="journal-options"),
     path("options/<int:pk>/", JournalOptionDetailView.as_view(), name="journal-option-detail"),
     path("custom-fields/", TradeCustomFieldListCreateView.as_view(), name="journal-custom-fields"),
+    path("custom-fields/from-built-in/", TradeCustomFieldFromBuiltInView.as_view(), name="journal-custom-field-from-built-in"),
     path("custom-fields/<int:pk>/", TradeCustomFieldDeleteView.as_view(), name="journal-custom-field-delete"),
     path("assets/", AssetListCreateView.as_view(), name="journal-assets"),
     path("assets/<int:pk>/", AssetDetailView.as_view(), name="journal-asset-detail"),

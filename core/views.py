@@ -11,7 +11,7 @@ from rest_framework.views import APIView
 
 from .filters import TradeFilter, JournalTradeFilterBackend, TradeOrderingFilter
 from .models import Asset, EmotionTag, Journal, JournalOption, MistakeTag, SetupTag, Trade, TradeScreenshot, TradeCustomField
-from . import custom_field_types, field_conversion, field_options, journal_options
+from . import builtin_conversion, custom_field_types, field_conversion, field_options, journal_options
 from .pagination import JournalPagination, TradePagination
 from .permissions import IsJournalOwner
 from .serializers import (
@@ -262,6 +262,19 @@ class TradeCustomFieldListCreateView(CatalogListCreateView):
                 serializer.save(journal=self.get_journal())
         except IntegrityError:
             raise serializers.ValidationError({"label": "A field with this name already exists in this section."})
+
+
+class TradeCustomFieldFromBuiltInView(JournalScopedMixin, APIView):
+    """Give a built-in field another type by copying its values into a new custom field."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        result = builtin_conversion.convert(self.get_journal(), request.data)
+        if isinstance(result, Response):
+            return result
+        definition, value, lost = result
+        data = TradeCustomFieldSerializer(definition, context={"request": request, "journal": self.get_journal()}).data
+        return Response({**data, "value": value, "cleared": lost}, status=status.HTTP_201_CREATED)
 
 
 class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
