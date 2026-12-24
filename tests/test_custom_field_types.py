@@ -94,6 +94,25 @@ def test_date_with_and_without_time(client, journal):
 
 
 @pytest.mark.django_db
+def test_date_with_end_date(client, journal):
+    plain = make_field(client, journal, "date")
+    assert save(client, journal, plain, "2026-06-01/2026-06-03").status_code == 400
+    ranged = make_field(client, journal, "date", label="Window", config={"end": True})
+    assert save(client, journal, ranged, "2026-06-01/2026-06-03").status_code == 201
+    assert save(client, journal, ranged, "2026-06-01").status_code == 201
+    assert save(client, journal, ranged, "2026-06-03/2026-06-01").status_code == 400
+    assert save(client, journal, ranged, "2026-06-01/").status_code == 400
+    timed = make_field(client, journal, "date", label="Event", config={"end": True, "time": True})
+    assert save(client, journal, timed, "2026-06-01T10:30/2026-06-01T11:00").status_code == 201
+    assert save(client, journal, timed, "2026-06-01T10:30/2026-06-01T09:00").status_code == 400
+    # Saved end dates keep the switch on.
+    response = client.patch(f"/api/journals/{journal.pk}/custom-fields/{ranged['id']}/", {"config": {"end": False}}, format="json")
+    assert response.status_code == 400
+    response = client.patch(f"/api/journals/{journal.pk}/custom-fields/{plain['id']}/", {"config": {"end": True}}, format="json")
+    assert response.status_code == 200 and response.data["config"]["end"] is True
+
+
+@pytest.mark.django_db
 def test_checkbox_and_options_only_on_choice_fields(client, journal):
     checkbox = make_field(client, journal, "boolean")
     assert save(client, journal, checkbox, True).status_code == 201

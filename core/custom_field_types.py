@@ -37,7 +37,7 @@ def default_config(field_type):
         "formula": {"expression": "", "format": "plain", "decimals": 2},
         "number": {"format": "plain", "decimals": 2},
         "rating": {"style": "stars"},
-        "date": {"time": False},
+        "date": {"time": False, "end": False},
     }.get(field_type, {})
 
 
@@ -76,7 +76,10 @@ def clean_config(field_type, raw):
         time = raw.get("time", config["time"])
         if not isinstance(time, bool):
             raise ConfigError("Say whether the date includes a time.")
-        return {"time": time}
+        end = raw.get("end", config["end"])
+        if not isinstance(end, bool):
+            raise ConfigError("Say whether the date has an end date.")
+        return {"time": time, "end": end}
     return config
 
 
@@ -139,7 +142,12 @@ def clean_value(definition, value, current=None):
         return ok, list(dict.fromkeys(value)) if ok else None
     if kind == "date":
         # A field that gained a time still accepts the plain dates saved before.
-        ok = isinstance(value, str) and bool(_DATE.match(value) or (config.get("time") and _DATETIME.match(value)))
+        # With an end date the value is "start/end"; the end may not come before the start.
+        if not isinstance(value, str):
+            return False, None
+        parts = value.split("/") if config.get("end") else [value]
+        fits = lambda part: bool(_DATE.match(part) or (config.get("time") and _DATETIME.match(part)))
+        ok = len(parts) <= 2 and all(fits(part) for part in parts) and (len(parts) == 1 or parts[1][:10] >= parts[0][:10] and (len(parts[0]) != len(parts[1]) or parts[1] >= parts[0]))
         return ok, value
     return False, None
 
