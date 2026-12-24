@@ -127,6 +127,8 @@ def test_entry_configuration_scopes_persist_and_isolate_users():
     assert config["journals"][str(existing.id)] == {}
     assert save(foreign, "journal", {}).status_code == 400
     assert save(current, "journal", {"pnl_r": {"visible": False}}).status_code == 400
+    # Notes and screenshots can leave the form; the trades keep what they hold.
+    assert save(current, "journal", {"notes": {"visible": False}, "screenshots": {"visible": False, "label": "Charts"}}).status_code == 200
     assert save(current, "journal", {"risk_percent": {"label": ""}}).status_code == 400
     assert save(current, "journal", {"unknown": {"label": "Bad"}}).status_code == 400
     other.refresh_from_db()

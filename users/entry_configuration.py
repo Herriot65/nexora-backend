@@ -4,10 +4,12 @@ FIELD_IDS = {
     "asset", "side", "entry_datetime", "exit_datetime", "risk_percent", "pnl_r", "status",
     "commission", "swap", "reference_timeframe", "trade_score", "opportunity_timeframe",
     "entry_timeframe", "trend_direction", "session", "setup", "emotions", "mistakes",
-    "notes", "trade_notes",
+    "notes", "trade_notes", "screenshots",
 }
+# Notes and screenshots can leave the form too; what trades already hold in them is kept.
 REMOVABLE = {"commission", "swap", "reference_timeframe", "trade_score", "opportunity_timeframe",
-             "entry_timeframe", "trend_direction", "session", "setup", "emotions", "mistakes"}
+             "entry_timeframe", "trend_direction", "session", "setup", "emotions", "mistakes",
+             "notes", "screenshots"}
 
 
 def validate_configuration(value):
