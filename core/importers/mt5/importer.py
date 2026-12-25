@@ -201,5 +201,8 @@ def _persist(
     batch.trades_skipped = skipped
     batch.trades_failed = failed
     batch.save(update_fields=["trades_created", "trades_skipped", "trades_failed"])
+    if created and journal.risk_capital == "balance":
+        from core.services import refresh_trade_capital
+        refresh_trade_capital(journal)
 
     return ImportResult(batch=batch, failures=failures)

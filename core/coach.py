@@ -13,7 +13,7 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.utils import timezone
 
 from .coach_scope import PERIODS, STATUSES, resolve_scope, scope_label
-from .services import CLOSED, be_threshold_r, effective_trade_status, filter_trade_status, get_dashboard_summary
+from .services import CLOSED, BreakEven, effective_trade_status, filter_trade_status, get_dashboard_summary
 
 logger = logging.getLogger(__name__)
 SECTIONS = ("statistics", "strengths", "mistakes", "goals", "actions")
@@ -129,7 +129,7 @@ def tools_for(journal, config, now=None):
 
     def execute(name, arguments):
         if name == "get_statistics":
-            return {"period": {"from": start, "through": end, "timezone": str(zone)}, "statistics": get_dashboard_summary(trades, be_threshold_r(journal))}
+            return {"period": {"from": start, "through": end, "timezone": str(zone)}, "statistics": get_dashboard_summary(trades, BreakEven.of(journal))}
         if name == "get_trades":
             # Deterministic pagination; bounded calls limit cost for large journals.
             offset = arguments.get("offset", 0)

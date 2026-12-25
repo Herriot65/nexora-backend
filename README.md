@@ -103,7 +103,9 @@ Test factories live in `tests/factories.py` (Factory Boy). Use them for all test
 
 **Analytics computed in `core/services.py`** — Never in views or models. Functions receive a queryset of trades and return computed dicts.
 
-**Break-even threshold** — Every analytics classification (WIN / LOSS / BE) respects the journal's `break_even_value` and `break_even_method` settings. Both "ratio" (pnl_r units) and "profit" (monetary, converted via `starting_capital`) methods are supported.
+**Break-even threshold** — Every analytics classification (WIN / LOSS / BE) respects the journal's `break_even_value` and `break_even_method` settings. The threshold is in R ("ratio", compared with `pnl_r`), in money ("profit", compared with `pnl_amount`) or in % of the trade's capital ("percent", `pnl_amount` against `capital_basis`). A trade whose PnL is not known in that unit is classified by its sign, so only an exact zero is BE.
+
+**Capital for risk** — `risk_capital` chooses what a trade's risk % and % PnL are measured against: `"starting"` (the starting capital, saved on each trade when it is entered) or `"balance"` (the starting capital plus the money PnL of trades realized, at their exit or else their entry, before the trade's entry). In balance mode, saving or deleting a trade recalculates the capital of every trade after it; switching the setting recalculates them all (product decision, 2026-12-25).
 
 **Status is always derived** (`effective_status`): `pnl_r > threshold` → WIN, `< -threshold` → LOSS, within threshold → BE, no PnL and no exit → OPEN. An exit date or a PnL closes a trade; an exit without a PnL reads as UNKNOWN and stays out of results. The stored `status` column is read-only: it keeps values saved by hand on older trades, which are no longer used (product decision, 2026-12-25).
 
@@ -160,7 +162,9 @@ JWT tokens: access expires in **2 days**, refresh in **7 days** (with rotation a
 | `journal_type` | `"trading"` \| `"backtest"` | |
 | `starting_capital` | decimal | Required for pnl_r computation. Changing this **automatically recomputes `pnl_r`** for all imported trades. |
 | `currency` | string | Display only (e.g. `"USD"`) |
-| `break_even_method` | `"ratio"` \| `"profit"` | How `break_even_value` is interpreted |
+| `break_even_method` | `"ratio"` \| `"profit"` \| `"percent"` | Threshold in R, in money, or in % of the trade's capital |
+| `risk_capital` | `"starting"` \| `"balance"` | Capital that risk % and % PnL are measured against |
+| `current_balance` | decimal (read-only) | Starting capital plus every realized money PnL |
 | `break_even_value` | decimal | Trades within this threshold are classified as BE in all analytics |
 
 ---

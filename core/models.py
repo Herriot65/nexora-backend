@@ -9,7 +9,8 @@ from django.db.models.functions import Lower
 
 class Journal(models.Model):
     JOURNAL_TYPE_CHOICES = [("trading", "Trading"), ("backtest", "Backtest")]
-    BREAK_EVEN_METHOD_CHOICES = [("ratio", "Ratio"), ("profit", "Profit")]
+    BREAK_EVEN_METHOD_CHOICES = [("ratio", "Ratio"), ("profit", "Profit"), ("percent", "% of capital")]
+    RISK_CAPITAL_CHOICES = [("starting", "Starting capital"), ("balance", "Current balance")]
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="journals")
     name = models.CharField(max_length=255)
@@ -23,6 +24,9 @@ class Journal(models.Model):
     rating_style = models.CharField(max_length=10, choices=[("score", "Score"), ("stars", "Stars")], default="score")
     break_even_method = models.CharField(max_length=10, choices=BREAK_EVEN_METHOD_CHOICES, default="ratio")
     break_even_value = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # The capital a trade's risk % and % PnL are measured against: the starting capital, or the balance
+    # when the trade was entered (starting capital plus the money PnL of trades realized before it).
+    risk_capital = models.CharField(max_length=10, choices=RISK_CAPITAL_CHOICES, default="starting")
     is_archived = models.BooleanField(default=False, db_index=True)
     synthetic_data_enabled = models.BooleanField(default=False)
     synthetic_catalog_ids = models.JSONField(default=dict, blank=True)
@@ -231,7 +235,7 @@ class Trade(models.Model):
             self.pnl_amount = (self.risk_amount * Decimal(str(self.pnl_r))).quantize(step)
         elif self.pnl_r is None and not self._state.adding:
             self.pnl_amount = None
-        money_fields = {"risk_percent", "risk_amount", "pnl_r", "pnl_amount", "risk_input", "pnl_input"}
+        money_fields = {"capital_basis", "risk_percent", "risk_amount", "pnl_r", "pnl_amount", "risk_input", "pnl_input"}
         if kwargs.get("update_fields") and money_fields.intersection(kwargs["update_fields"]):
             kwargs["update_fields"] = set(kwargs["update_fields"]) | money_fields
         super().save(*args, **kwargs)

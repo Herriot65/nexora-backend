@@ -25,26 +25,39 @@ class JournalSerializer(serializers.ModelSerializer):
             "rating_style",
             "break_even_method",
             "break_even_value",
+            "risk_capital",
+            "current_balance",
             "synthetic_data_enabled",
             "created_at",
             "updated_at",
         )
         read_only_fields = (
             "id",
+            "current_balance",
             "synthetic_data_enabled",
             "created_at",
             "updated_at",
         )
 
+    current_balance = serializers.SerializerMethodField()
+
+    def get_current_balance(self, journal):
+        """Starting capital plus every realized money PnL: the capital a new trade is measured
+        against when the journal's risk follows the balance."""
+        from .services import journal_balance
+        return str(journal_balance(journal)) if journal.pk else None
+
     def validate(self, attrs):
-        # Money units need a capital to convert from; without it only % risk and R results make sense.
+        # Percent units are measured against a capital; money and R can be entered without one.
         capital = attrs.get("starting_capital", getattr(self.instance, "starting_capital", 0)) or 0
         if capital <= 0:
             errors = {}
-            if attrs.get("entry_risk_unit") == "USD":
-                errors["entry_risk_unit"] = "Set a starting capital before entering risk in money."
-            if attrs.get("entry_pnl_unit") in ("USD", "PCT"):
-                errors["entry_pnl_unit"] = "Set a starting capital before entering results in money or percent."
+            if attrs.get("entry_pnl_unit") == "PCT":
+                errors["entry_pnl_unit"] = "Set a starting capital before entering results in percent."
+            if attrs.get("break_even_method") == "percent":
+                errors["break_even_method"] = "Set a starting capital before using a break-even threshold in percent."
+            if attrs.get("risk_capital") == "balance":
+                errors["risk_capital"] = "Set a starting capital before measuring risk against the balance."
             if errors:
                 raise serializers.ValidationError(errors)
         return attrs

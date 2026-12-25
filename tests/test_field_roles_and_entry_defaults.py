@@ -63,7 +63,7 @@ def test_side_label_fields_cannot_be_deleted_but_exit_reason_can(client, journal
 
 
 @pytest.mark.django_db
-def test_entry_defaults_round_trip_and_money_units_need_capital(client, journal):
+def test_entry_defaults_round_trip_and_percent_units_need_capital(client, journal):
     url = f"/api/journals/{journal.pk}/"
     data = client.get(url).data
     assert (data["entry_risk_unit"], data["entry_pnl_unit"], data["rating_style"]) == ("PCT", "R", "score")
@@ -71,8 +71,10 @@ def test_entry_defaults_round_trip_and_money_units_need_capital(client, journal)
     assert updated.status_code == 200
     assert (updated.data["entry_risk_unit"], updated.data["entry_pnl_unit"], updated.data["rating_style"]) == ("USD", "PCT", "stars")
     empty = JournalFactory(user=journal.user, starting_capital=Decimal("0"))
-    refused = client.patch(f"/api/journals/{empty.pk}/", {"entry_risk_unit": "USD", "entry_pnl_unit": "USD"}, format="json")
-    assert refused.status_code == 400 and {"entry_risk_unit", "entry_pnl_unit"} <= set(refused.data)
+    # Money can be entered without a capital (product decision, 2026-12-25); percent results cannot.
+    assert client.patch(f"/api/journals/{empty.pk}/", {"entry_risk_unit": "USD", "entry_pnl_unit": "USD"}, format="json").status_code == 200
+    refused = client.patch(f"/api/journals/{empty.pk}/", {"entry_pnl_unit": "PCT", "break_even_method": "percent", "risk_capital": "balance"}, format="json")
+    assert refused.status_code == 400 and {"entry_pnl_unit", "break_even_method", "risk_capital"} <= set(refused.data)
     assert client.patch(f"/api/journals/{empty.pk}/", {"rating_style": "stars", "entry_pnl_unit": "R"}, format="json").status_code == 200
 
 
@@ -110,7 +112,8 @@ def test_migrations_assign_roles_by_old_labels_and_copy_rating_style():
         roles = dict(TradeCustomField.objects.values_list("pk", "role"))
         assert roles[first.pk] == "exit_reason" and roles[second.pk] is None
         assert roles[buy.pk] == "side_buy" and roles[text.pk] is None
-        assert Journal.objects.get(pk=journal.pk).rating_style == "stars"
+        # Read only this column: journal columns added after 0020 do not exist at this migration.
+        assert Journal.objects.filter(pk=journal.pk).values_list("rating_style", flat=True).get() == "stars"
         assert TradeCustomField.objects.filter(pk=first.pk).values_list("label", flat=True).get() == " Exit Reason "
     finally:
-        MigrationExecutor(connection).migrate([("core", "0026_trade_money_inputs")])
+        MigrationExecutor(connection).migrate([("core", "0027_journal_capital_and_break_even")])
