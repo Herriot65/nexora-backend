@@ -220,7 +220,8 @@ class TradeSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "created_at", "updated_at", "capital_basis", "risk_amount", "pnl_amount")
+        # status is kept for older trades but no longer set by hand: effective_status follows the PnL.
+        read_only_fields = ("id", "created_at", "updated_at", "capital_basis", "risk_amount", "pnl_amount", "status")
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -260,11 +261,6 @@ class TradeSerializer(serializers.ModelSerializer):
         if errors:
             raise serializers.ValidationError(errors)
         return {**values, **resolved}
-
-    def validate_status(self, value):
-        if value == "OPEN":
-            raise serializers.ValidationError("OPEN cannot be set manually; a trade is open until it has an exit date or a PnL.")
-        return value
 
     def validate(self, attrs):
         exit_dt = attrs.get("exit_datetime", getattr(self.instance, "exit_datetime", None))

@@ -57,19 +57,19 @@ def be_threshold_r(journal: Journal) -> Decimal:
 
 
 def _auto_status(pnl: Decimal, threshold: Decimal) -> str:
-    """Derive WIN / LOSS / BE from pnl_r when the trade has no explicit status."""
+    """Derive WIN / LOSS / BE from pnl_r and the journal's break-even threshold."""
     if threshold > 0 and abs(pnl) <= threshold:
         return "BE"
     return "WIN" if pnl > 0 else ("LOSS" if pnl < 0 else "BE")
 
 
 def _status_filters(threshold: Decimal) -> dict[str, Q]:
+    # The result always follows the PnL; a status saved by hand on older trades is no longer used.
     threshold = max(threshold, Decimal("0"))
-    automatic = Q(status__isnull=True)
     return {
-        "wins": Q(status="WIN") | (automatic & Q(pnl_r__gt=threshold)),
-        "losses": Q(status="LOSS") | (automatic & Q(pnl_r__lt=-threshold)),
-        "break_even": Q(status="BE") | (automatic & Q(pnl_r__gte=-threshold, pnl_r__lte=threshold)),
+        "wins": Q(pnl_r__gt=threshold),
+        "losses": Q(pnl_r__lt=-threshold),
+        "break_even": Q(pnl_r__gte=-threshold, pnl_r__lte=threshold),
     }
 
 
@@ -89,11 +89,11 @@ def effective_trade_status(trade, journal=None):
     if trade.pnl_r is None:
         # An exit without a PnL is closed, but there is no result to classify.
         return "OPEN" if trade.exit_datetime is None else "UNKNOWN"
-    return trade.status or _auto_status(trade.pnl_r, be_threshold_r(journal or trade.journal))
+    return _auto_status(trade.pnl_r, be_threshold_r(journal or trade.journal))
 
 
 def filter_trade_status(queryset, value, journal):
-    """Apply journal classification before pagination, preserving manual overrides."""
+    """Apply journal classification before pagination."""
     if not value:
         return queryset
     if value == "OPEN":
@@ -315,12 +315,12 @@ def get_career_data(queryset: QuerySet[Trade], threshold: Decimal = Decimal("0")
     global_state = _empty_kpi_state()
     year_states: dict[int, dict] = defaultdict(_empty_kpi_state)
 
-    for trade in closed.values("entry_datetime", "pnl_r", "status").iterator():
+    for trade in closed.values("entry_datetime", "pnl_r").iterator():
         year = trade["entry_datetime"].year
         month = trade["entry_datetime"].month - 1  # 0-indexed for frontend
         pnl = trade["pnl_r"] or Decimal("0")
 
-        effective_status = trade["status"] or _auto_status(pnl, threshold)
+        effective_status = _auto_status(pnl, threshold)
 
         if effective_status == "WIN":
             year_wins[year] += 1
@@ -380,13 +380,13 @@ def get_performance_by_day(
         for i in range(7)
     }
 
-    for trade in closed.values("entry_datetime", "pnl_r", "status").iterator():
+    for trade in closed.values("entry_datetime", "pnl_r").iterator():
         day = trade["entry_datetime"].astimezone(tz).weekday()  # 0=Mon, 6=Sun
         pnl = trade["pnl_r"] or Decimal("0")
         groups[day]["trade_count"] += 1
         groups[day]["total_r"] += pnl
 
-        if (trade["status"] or _auto_status(pnl, threshold)) == "WIN":
+        if _auto_status(pnl, threshold) == "WIN":
             groups[day]["win_count"] += 1
 
     result = []
@@ -417,13 +417,13 @@ def get_performance_by_hour(
         lambda: {"trade_count": 0, "win_count": 0, "total_r": Decimal("0")}
     )
 
-    for trade in closed.values("entry_datetime", "pnl_r", "status").iterator():
+    for trade in closed.values("entry_datetime", "pnl_r").iterator():
         hour = trade["entry_datetime"].astimezone(tz).hour
         pnl = trade["pnl_r"] or Decimal("0")
         groups[hour]["trade_count"] += 1
         groups[hour]["total_r"] += pnl
 
-        if (trade["status"] or _auto_status(pnl, threshold)) == "WIN":
+        if _auto_status(pnl, threshold) == "WIN":
             groups[hour]["win_count"] += 1
 
     result = []

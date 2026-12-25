@@ -17,7 +17,7 @@ def test_summary_query_budget():
     asset = AssetFactory(journal=journal)
     Trade.objects.bulk_create([
         TradeFactory.build(journal=journal, asset=asset, pnl_r=Decimal(pnl), status=status)
-        for pnl, status in [('2', None), ('-1', None), ('0.2', None), ('-0.1', 'WIN')]
+        for pnl, status in [('2', None), ('-1', None), ('0.2', None), ('-0.1', 'WIN')]  # A stored WIN no longer overrides the PnL
     ])
     trades = Trade.objects.filter(journal=journal)
     start = perf_counter()
@@ -25,13 +25,13 @@ def test_summary_query_budget():
         result = get_dashboard_summary(trades, Decimal('0.3'))
     print(f'Summary: {len(queries)} queries, {(perf_counter() - start) * 1000:.2f} ms')
     assert result == {
-        'has_data': True, 'total_trades': 4, 'win_rate': 50.0,
-        'total_r': 1.1, 'profit_factor': 1.9, 'max_drawdown_r': -1.0, 'average_r': 0.28,
+        'has_data': True, 'total_trades': 4, 'win_rate': 25.0,
+        'total_r': 1.1, 'profit_factor': 2.0, 'max_drawdown_r': -1.0, 'average_r': 0.28,
     }
     assert len(queries) <= 2
     with CaptureQueriesContext(connection) as queries:
         distribution = get_win_loss_distribution(trades, Decimal('0.3'))
-    assert distribution == {'has_data': True, 'wins': 2, 'losses': 1, 'break_even': 1}
+    assert distribution == {'has_data': True, 'wins': 1, 'losses': 1, 'break_even': 2}
     assert len(queries) == 1
 
 

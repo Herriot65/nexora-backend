@@ -353,17 +353,17 @@ def test_filters_and_sorting_apply_before_pagination(authenticated_client, journ
 
 
 @pytest.mark.django_db
-def test_status_filters_follow_be_rule_manual_overrides_and_open_trades(authenticated_client, journal):
+def test_status_filters_follow_be_rule_ignore_stored_status_and_open_trades(authenticated_client, journal):
     journal.break_even_value = Decimal("0.20")
     journal.save()
     for value in ["0.1", "-0.1", "1", "-1"]:
         TradeFactory(journal=journal, pnl_r=Decimal(value), status=None)
-    TradeFactory(journal=journal, pnl_r=Decimal("0.1"), status="WIN")
+    TradeFactory(journal=journal, pnl_r=Decimal("0.1"), status="WIN")  # Within the threshold: BE, whatever was saved
     TradeFactory(journal=journal, pnl_r=None, exit_datetime=None)
     TradeFactory(journal=journal, pnl_r=Decimal("1"), exit_datetime=None)  # A PnL alone closes the trade
     TradeFactory(journal=journal, pnl_r=None)  # So does an exit alone, without a result
     url = f"/api/journals/{journal.id}/trades/"
-    for status, count in [("WIN", 3), ("LOSS", 1), ("BE", 2), ("OPEN", 1)]:
+    for status, count in [("WIN", 2), ("LOSS", 1), ("BE", 3), ("OPEN", 1)]:
         response = authenticated_client.get(url, {"status": status})
         assert response.status_code == 200
         assert response.data["count"] == count
@@ -566,3 +566,15 @@ def test_rename_custom_field_keeps_id_type_options_and_values(authenticated_clie
     assert authenticated_client.patch(url, {"field_type": "unknown"}, format="json").status_code == 400
     foreign = TradeCustomField.objects.create(journal=JournalFactory(), section="setup", label="Private", field_type="text")
     assert authenticated_client.patch(f"/api/journals/{journal.pk}/custom-fields/{foreign.pk}/", {"label": "No access"}, format="json").status_code == 404
+
+
+@pytest.mark.django_db
+def test_status_cannot_be_set_by_hand(authenticated_client, journal):
+    """The result always follows the PnL (product decision, 2026-12-25); a sent status is ignored."""
+    url = f"/api/journals/{journal.id}/trades/"
+    created = authenticated_client.post(url, trade_payload(journal, pnl_r="2.00", status="LOSS"), format="json")
+    assert created.status_code == 201
+    assert created.data["status"] is None and created.data["effective_status"] == "WIN"
+    changed = authenticated_client.patch(f"{url}{created.data['id']}/", {"status": "LOSS", "pnl_r": "-1.00"}, format="json")
+    assert changed.status_code == 200
+    assert changed.data["status"] is None and changed.data["effective_status"] == "LOSS"
