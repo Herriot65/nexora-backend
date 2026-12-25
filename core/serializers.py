@@ -1,4 +1,5 @@
 import math
+from decimal import Decimal
 
 from rest_framework import serializers
 
@@ -197,6 +198,8 @@ class TradeSerializer(serializers.ModelSerializer):
             "risk_amount",
             "pnl_amount",
             "pnl_r",
+            "risk_input",
+            "pnl_input",
             "commission",
             "swap",
             "reference_timeframe",
@@ -221,7 +224,12 @@ class TradeSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         # status is kept for older trades but no longer set by hand: effective_status follows the PnL.
-        read_only_fields = ("id", "created_at", "updated_at", "capital_basis", "risk_amount", "pnl_amount", "status")
+        # risk_amount and pnl_amount can be sent instead of risk_percent and pnl_r: whichever of a pair is sent
+        # is kept as given and the other is worked out (risk_input and pnl_input say which was given).
+        read_only_fields = ("id", "created_at", "updated_at", "capital_basis", "risk_input", "pnl_input", "status")
+        extra_kwargs = {
+            "risk_amount": {"min_value": Decimal("0.000001")},
+        }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -269,11 +277,34 @@ class TradeSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"exit_datetime": "Exit datetime must be after entry datetime."}
             )
+        self._resolve_money_inputs(attrs)
         if not self.instance and not attrs.get("asset_id") and not attrs.get("asset_symbol"):
             raise serializers.ValidationError(
                 {"asset_id": "Provide either asset_id or asset_symbol."}
             )
         return attrs
+
+    # (pair input, value sent as typed, value sent as money, input name for each)
+    MONEY_PAIRS = (("risk_input", "risk_percent", "risk_amount", "PERCENT"), ("pnl_input", "pnl_r", "pnl_amount", "R"))
+
+    def _resolve_money_inputs(self, attrs):
+        """Record which value of each pair was sent. When both are sent (a client echoing a whole
+        trade back), the trade keeps the input it already had."""
+        sent = getattr(self, "initial_data", {}) or {}
+        for input_name, unit_field, amount_field, unit_input in self.MONEY_PAIRS:
+            if amount_field in sent and unit_field not in sent:
+                attrs[input_name] = "AMOUNT"
+            elif unit_field in sent and amount_field not in sent:
+                attrs[input_name] = unit_input
+            elif amount_field in sent and unit_field in sent:
+                current = getattr(self.instance, input_name, unit_input)
+                attrs.pop(unit_field if current == "AMOUNT" else amount_field, None)
+        if attrs.get("risk_input", getattr(self.instance, "risk_input", "PERCENT")) == "AMOUNT":
+            amount = attrs.get("risk_amount")
+            journal = self.context.get("journal")
+            capital = self.instance.capital_basis if self.instance else (journal.starting_capital if journal else None)
+            if amount is not None and capital and capital > 0 and amount / capital * 100 >= 1000:
+                raise serializers.ValidationError({"risk_amount": "Risk cannot be ten times the starting capital or more."})
 
     def _resolve_asset(self, asset_id, asset_symbol, journal):
         if asset_id is not None:

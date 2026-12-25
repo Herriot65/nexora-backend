@@ -24,10 +24,12 @@ def _number(value: Decimal | int | float | None) -> float:
     return round(float(value or 0), 2)
 
 
-# An exit date or a PnL is enough to close a trade; it is open while both are missing.
-CLOSED = Q(exit_datetime__isnull=False) | Q(pnl_r__isnull=False)
-# Only a recorded PnL can count in results, with or without an exit date.
+# An exit date or a PnL (in R or in money) is enough to close a trade; it is open while all are missing.
+CLOSED = Q(exit_datetime__isnull=False) | Q(pnl_r__isnull=False) | Q(pnl_amount__isnull=False)
+# Results in R count the trades whose PnL is known in R, with or without an exit date. A trade with only a
+# money PnL (its risk unknown) counts in money totals and is classified WIN / LOSS / BE by its money result.
 HAS_RESULT = Q(pnl_r__isnull=False)
+MONEY_ONLY = Q(pnl_r__isnull=True, pnl_amount__isnull=False)
 
 
 def _closed_trades(queryset: QuerySet[Trade]) -> QuerySet[Trade]:
@@ -56,6 +58,13 @@ def be_threshold_r(journal: Journal) -> Decimal:
     return be_value  # "ratio" — already in pnl_r units
 
 
+def be_threshold_amount(journal: Journal) -> Decimal:
+    """Break-even threshold for a trade known only in money: the journal's profit threshold, or 0
+    (only an exact zero is break-even) when the threshold is a ratio, which needs the risk."""
+    be_value = journal.break_even_value or Decimal("0")
+    return be_value if journal.break_even_method == "profit" and be_value > 0 else Decimal("0")
+
+
 def _auto_status(pnl: Decimal, threshold: Decimal) -> str:
     """Derive WIN / LOSS / BE from pnl_r and the journal's break-even threshold."""
     if threshold > 0 and abs(pnl) <= threshold:
@@ -63,13 +72,14 @@ def _auto_status(pnl: Decimal, threshold: Decimal) -> str:
     return "WIN" if pnl > 0 else ("LOSS" if pnl < 0 else "BE")
 
 
-def _status_filters(threshold: Decimal) -> dict[str, Q]:
+def _status_filters(threshold: Decimal, amount_threshold: Decimal = Decimal("0")) -> dict[str, Q]:
     # The result always follows the PnL; a status saved by hand on older trades is no longer used.
     threshold = max(threshold, Decimal("0"))
+    money = max(amount_threshold, Decimal("0"))
     return {
-        "wins": Q(pnl_r__gt=threshold),
-        "losses": Q(pnl_r__lt=-threshold),
-        "break_even": Q(pnl_r__gte=-threshold, pnl_r__lte=threshold),
+        "wins": Q(pnl_r__gt=threshold) | (MONEY_ONLY & Q(pnl_amount__gt=money)),
+        "losses": Q(pnl_r__lt=-threshold) | (MONEY_ONLY & Q(pnl_amount__lt=-money)),
+        "break_even": Q(pnl_r__gte=-threshold, pnl_r__lte=threshold) | (MONEY_ONLY & Q(pnl_amount__gte=-money, pnl_amount__lte=money)),
     }
 
 
@@ -86,10 +96,13 @@ def _effective_be(qs: QuerySet[Trade], threshold: Decimal = Decimal("0")) -> Que
 
 
 def effective_trade_status(trade, journal=None):
+    journal = journal or trade.journal
     if trade.pnl_r is None:
+        if trade.pnl_amount is not None:
+            return _auto_status(trade.pnl_amount, be_threshold_amount(journal))
         # An exit without a PnL is closed, but there is no result to classify.
         return "OPEN" if trade.exit_datetime is None else "UNKNOWN"
-    return _auto_status(trade.pnl_r, be_threshold_r(journal or trade.journal))
+    return _auto_status(trade.pnl_r, be_threshold_r(journal))
 
 
 def filter_trade_status(queryset, value, journal):
@@ -98,9 +111,8 @@ def filter_trade_status(queryset, value, journal):
         return queryset
     if value == "OPEN":
         return queryset.exclude(CLOSED)
-    closed = _closed_trades(queryset)
-    classify = {"WIN": _effective_win, "LOSS": _effective_loss, "BE": _effective_be}[value]
-    return classify(closed, be_threshold_r(journal))
+    key = {"WIN": "wins", "LOSS": "losses", "BE": "break_even"}[value]
+    return queryset.filter(_status_filters(be_threshold_r(journal), be_threshold_amount(journal))[key])
 
 
 def calculate_max_drawdown(trades: Iterable[Trade]) -> Decimal:

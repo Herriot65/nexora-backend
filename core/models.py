@@ -185,6 +185,10 @@ class Trade(models.Model):
     risk_amount = models.DecimalField(max_digits=20, decimal_places=6, null=True, blank=True)
     pnl_amount = models.DecimalField(max_digits=20, decimal_places=6, null=True, blank=True)
     pnl_r = models.DecimalField(max_digits=14, decimal_places=6, null=True, blank=True)
+    # Which value of each pair was given (typed, or sent by an integration); the other is worked out
+    # from it when the risk or the capital is known, and left empty otherwise.
+    risk_input = models.CharField(max_length=7, choices=[("PERCENT", "%"), ("AMOUNT", "Amount")], default="PERCENT")
+    pnl_input = models.CharField(max_length=6, choices=[("R", "R"), ("AMOUNT", "Amount")], default="R")
     commission = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     swap = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 
@@ -212,16 +216,24 @@ class Trade(models.Model):
     def save(self, *args, **kwargs):
         if self._state.adding:
             self.capital_basis = self.journal.starting_capital if self.journal.starting_capital > 0 else None
-        if self.capital_basis and self.risk_percent is not None:
-            self.risk_amount = (self.capital_basis * Decimal(str(self.risk_percent)) / 100).quantize(Decimal("0.000001"))
+        step = Decimal("0.000001")
+        if self.risk_input == "AMOUNT":
+            amount = self.risk_amount
+            self.risk_percent = (amount / self.capital_basis * 100).quantize(step) if amount is not None and self.capital_basis else None
+        elif self.capital_basis and self.risk_percent is not None:
+            self.risk_amount = (self.capital_basis * Decimal(str(self.risk_percent)) / 100).quantize(step)
         else:
             self.risk_amount = None
-        if self.risk_amount and self.pnl_r is not None:
-            self.pnl_amount = (self.risk_amount * Decimal(str(self.pnl_r))).quantize(Decimal("0.000001"))
+        if self.pnl_input == "AMOUNT":
+            amount = self.pnl_amount
+            self.pnl_r = (amount / self.risk_amount).quantize(step) if amount is not None and self.risk_amount else None
+        elif self.risk_amount and self.pnl_r is not None:
+            self.pnl_amount = (self.risk_amount * Decimal(str(self.pnl_r))).quantize(step)
         elif self.pnl_r is None and not self._state.adding:
             self.pnl_amount = None
-        if kwargs.get("update_fields") and {"risk_percent", "pnl_r"}.intersection(kwargs["update_fields"]):
-            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"risk_amount", "pnl_amount"}
+        money_fields = {"risk_percent", "risk_amount", "pnl_r", "pnl_amount", "risk_input", "pnl_input"}
+        if kwargs.get("update_fields") and money_fields.intersection(kwargs["update_fields"]):
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | money_fields
         super().save(*args, **kwargs)
 
     def clean(self) -> None:

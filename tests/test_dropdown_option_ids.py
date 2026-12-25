@@ -112,7 +112,7 @@ def test_migration_converts_options_and_trade_values_and_reverses_cleanly():
     orphan = TradeFactory(journal=journal, custom_fields={key: "Old choice", empty_key: "Loose"})
     blank = TradeFactory(journal=journal, custom_fields={key: None})
     before = {trade.pk: dict(trade.custom_fields) for trade in [kept, orphan, blank]}
-    latest = [("core", "0025_formula_field_type")]
+    latest = [("core", "0026_trade_money_inputs")]
     try:
         MigrationExecutor(connection).migrate([("core", "0020_journal_entry_defaults")])
         TradeCustomField.objects.filter(pk=field.pk).update(options=["Trending", "Ranging"])
@@ -132,6 +132,7 @@ def test_migration_converts_options_and_trade_values_and_reverses_cleanly():
         # Reverse gives back the original data.
         MigrationExecutor(connection).migrate([("core", "0020_journal_entry_defaults")])
         assert TradeCustomField.objects.filter(pk=field.pk).values_list("options", flat=True).get() == ["Trending", "Ranging"]
-        assert {trade.pk: Trade.objects.get(pk=trade.pk).custom_fields for trade in [kept, orphan, blank]} == before
+        # Read only this column: trade columns added after 0020 do not exist at this migration.
+        assert {trade.pk: Trade.objects.filter(pk=trade.pk).values_list("custom_fields", flat=True).get() for trade in [kept, orphan, blank]} == before
     finally:
         MigrationExecutor(connection).migrate(latest)
