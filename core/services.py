@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Iterable, Literal
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import Count, Q, QuerySet, Sum
+from django.db.models import Count, F, Q, QuerySet, Sum
 from django.db.models.functions import Coalesce
 
 from .models import Trade, TradeImport
@@ -24,76 +25,100 @@ def _number(value: Decimal | int | float | None) -> float:
     return round(float(value or 0), 2)
 
 
+# An exit date or a PnL (in R or in money) is enough to close a trade; it is open while all are missing.
+CLOSED = Q(exit_datetime__isnull=False) | Q(pnl_r__isnull=False) | Q(pnl_amount__isnull=False)
+# Results in R count the trades whose PnL is known in R, with or without an exit date. A trade with only a
+# money PnL (its risk unknown) counts in money totals and is classified WIN / LOSS / BE by its money result.
+HAS_RESULT = Q(pnl_r__isnull=False)
+
+
 def _closed_trades(queryset: QuerySet[Trade]) -> QuerySet[Trade]:
-    """Trades that have been closed (exit recorded and pnl_r set)."""
-    return queryset.filter(exit_datetime__isnull=False, pnl_r__isnull=False)
+    """Closed trades with a result (pnl_r set); an exit date is not needed."""
+    return queryset.filter(HAS_RESULT)
 
 
-def be_threshold_r(journal: Journal) -> Decimal:
-    """
-    Convert journal break-even settings to a pnl_r threshold.
+@dataclass(frozen=True)
+class BreakEven:
+    """A journal's break-even rule. The threshold is in R ("ratio"), in money ("profit") or in % of the
+    trade's capital ("percent", which follows the journal's capital choice through capital_basis).
+    A trade whose PnL is not known in the rule's unit falls back to its sign: only zero is break-even."""
+    method: str = "ratio"
+    value: Decimal = Decimal("0")
 
-    "ratio"  method → threshold is already in pnl_r units (use as-is).
-    "profit" method → convert the monetary threshold to pnl_r percentage
-                      using starting_capital so all downstream code stays uniform.
+    @classmethod
+    def of(cls, journal: Journal) -> "BreakEven":
+        value = journal.break_even_value or Decimal("0")
+        method = journal.break_even_method if journal.break_even_method in {"ratio", "profit", "percent"} else "ratio"
+        return cls(method, max(value, Decimal("0")))
 
-    Returns 0 when no meaningful threshold is set.
-    """
-    be_value = journal.break_even_value or Decimal("0")
-    if be_value <= 0:
-        return Decimal("0")
-    if journal.break_even_method == "profit":
-        capital = journal.starting_capital or Decimal("0")
-        if capital <= 0:
-            return Decimal("0")
-        return (be_value / capital * Decimal("100")).quantize(Decimal("0.01"))
-    return be_value  # "ratio" — already in pnl_r units
+    def status(self, pnl_r, pnl_amount, capital) -> str:
+        v = self.value
+        if self.method == "ratio" and pnl_r is not None:
+            return _auto_status(pnl_r, v)
+        if self.method == "profit" and pnl_amount is not None:
+            return _auto_status(pnl_amount, v)
+        if self.method == "percent" and pnl_amount is not None and capital and capital > 0:
+            return _auto_status(Decimal(pnl_amount) * 100 / Decimal(capital), v)
+        return _auto_status(pnl_amount if pnl_amount is not None else pnl_r, Decimal("0"))
+
+    def filters(self) -> dict[str, Q]:
+        v = self.value
+        if self.method == "ratio":
+            measured, field, limit = Q(pnl_r__isnull=False), "pnl_r", v
+        elif self.method == "profit":
+            measured, field, limit = Q(pnl_amount__isnull=False), "pnl_amount", v
+        else:
+            measured, field, limit = Q(pnl_amount__isnull=False, capital_basis__gt=0), "pnl_amount", F("capital_basis") * v / 100
+        # Unmeasured trades: classified by the sign of whichever PnL they have.
+        money_sign = ~measured & Q(pnl_amount__isnull=False)
+        r_sign = ~measured & Q(pnl_amount__isnull=True, pnl_r__isnull=False)
+        def band(lookup, sign):
+            return (measured & Q(**{f"{field}__{lookup}": sign(limit)})) | (money_sign & Q(**{f"pnl_amount__{lookup}": 0})) | (r_sign & Q(**{f"pnl_r__{lookup}": 0}))
+        return {
+            "wins": band("gt", lambda x: x),
+            "losses": band("lt", lambda x: -x),
+            "break_even": (measured & Q(**{f"{field}__gte": -limit, f"{field}__lte": limit}))
+            | (money_sign & Q(pnl_amount=0)) | (r_sign & Q(pnl_r=0)),
+        }
+
+
+def _rule(threshold) -> BreakEven:
+    """Older callers pass a threshold in R; journal code passes the journal's BreakEven."""
+    return threshold if isinstance(threshold, BreakEven) else BreakEven("ratio", max(Decimal(threshold or 0), Decimal("0")))
+
+
+def _trade_status(threshold, row) -> str:
+    return _rule(threshold).status(row["pnl_r"], row.get("pnl_amount"), row.get("capital_basis"))
 
 
 def _auto_status(pnl: Decimal, threshold: Decimal) -> str:
-    """Derive WIN / LOSS / BE from pnl_r when the trade has no explicit status."""
+    """Derive WIN / LOSS / BE from pnl_r and the journal's break-even threshold."""
     if threshold > 0 and abs(pnl) <= threshold:
         return "BE"
     return "WIN" if pnl > 0 else ("LOSS" if pnl < 0 else "BE")
 
 
-def _status_filters(threshold: Decimal) -> dict[str, Q]:
-    threshold = max(threshold, Decimal("0"))
-    automatic = Q(status__isnull=True)
-    return {
-        "wins": Q(status="WIN") | (automatic & Q(pnl_r__gt=threshold)),
-        "losses": Q(status="LOSS") | (automatic & Q(pnl_r__lt=-threshold)),
-        "break_even": Q(status="BE") | (automatic & Q(pnl_r__gte=-threshold, pnl_r__lte=threshold)),
-    }
-
-
-def _effective_win(qs: QuerySet[Trade], threshold: Decimal = Decimal("0")) -> QuerySet[Trade]:
-    return qs.filter(_status_filters(threshold)["wins"])
-
-
-def _effective_loss(qs: QuerySet[Trade], threshold: Decimal = Decimal("0")) -> QuerySet[Trade]:
-    return qs.filter(_status_filters(threshold)["losses"])
-
-
-def _effective_be(qs: QuerySet[Trade], threshold: Decimal = Decimal("0")) -> QuerySet[Trade]:
-    return qs.filter(_status_filters(threshold)["break_even"])
+def _status_filters(threshold) -> dict[str, Q]:
+    # The result always follows the PnL; a status saved by hand on older trades is no longer used.
+    return _rule(threshold).filters()
 
 
 def effective_trade_status(trade, journal=None):
-    if trade.exit_datetime is None or trade.pnl_r is None:
-        return "OPEN"
-    return trade.status or _auto_status(trade.pnl_r, be_threshold_r(journal or trade.journal))
+    journal = journal or trade.journal
+    if trade.pnl_r is None and trade.pnl_amount is None:
+        # An exit without a PnL is closed, but there is no result to classify.
+        return "OPEN" if trade.exit_datetime is None else "UNKNOWN"
+    return BreakEven.of(journal).status(trade.pnl_r, trade.pnl_amount, trade.capital_basis)
 
 
 def filter_trade_status(queryset, value, journal):
-    """Apply journal classification before pagination, preserving manual overrides."""
+    """Apply journal classification before pagination."""
     if not value:
         return queryset
     if value == "OPEN":
-        return queryset.filter(Q(exit_datetime__isnull=True) | Q(pnl_r__isnull=True))
-    closed = _closed_trades(queryset)
-    classify = {"WIN": _effective_win, "LOSS": _effective_loss, "BE": _effective_be}[value]
-    return classify(closed, be_threshold_r(journal))
+        return queryset.exclude(CLOSED)
+    key = {"WIN": "wins", "LOSS": "losses", "BE": "break_even"}[value]
+    return queryset.filter(BreakEven.of(journal).filters()[key])
 
 
 def calculate_max_drawdown(trades: Iterable[Trade]) -> Decimal:
@@ -116,7 +141,7 @@ def get_dashboard_summary(
     queryset: QuerySet[Trade], threshold: Decimal = Decimal("0")
 ) -> dict[str, float | int | None]:
     # Aggregate in one round trip; preserve open-trade counts and manual statuses.
-    closed_filter = Q(exit_datetime__isnull=False, pnl_r__isnull=False)
+    closed_filter = HAS_RESULT
     classification = _status_filters(threshold)
     aggregates = queryset.aggregate(
         total_trades=Count("pk"),
@@ -308,12 +333,12 @@ def get_career_data(queryset: QuerySet[Trade], threshold: Decimal = Decimal("0")
     global_state = _empty_kpi_state()
     year_states: dict[int, dict] = defaultdict(_empty_kpi_state)
 
-    for trade in closed.values("entry_datetime", "pnl_r", "status").iterator():
+    for trade in closed.values("entry_datetime", "pnl_r", "pnl_amount", "capital_basis").iterator():
         year = trade["entry_datetime"].year
         month = trade["entry_datetime"].month - 1  # 0-indexed for frontend
         pnl = trade["pnl_r"] or Decimal("0")
 
-        effective_status = trade["status"] or _auto_status(pnl, threshold)
+        effective_status = _trade_status(threshold, trade)
 
         if effective_status == "WIN":
             year_wins[year] += 1
@@ -373,13 +398,13 @@ def get_performance_by_day(
         for i in range(7)
     }
 
-    for trade in closed.values("entry_datetime", "pnl_r", "status").iterator():
+    for trade in closed.values("entry_datetime", "pnl_r", "pnl_amount", "capital_basis").iterator():
         day = trade["entry_datetime"].astimezone(tz).weekday()  # 0=Mon, 6=Sun
         pnl = trade["pnl_r"] or Decimal("0")
         groups[day]["trade_count"] += 1
         groups[day]["total_r"] += pnl
 
-        if (trade["status"] or _auto_status(pnl, threshold)) == "WIN":
+        if _trade_status(threshold, trade) == "WIN":
             groups[day]["win_count"] += 1
 
     result = []
@@ -410,13 +435,13 @@ def get_performance_by_hour(
         lambda: {"trade_count": 0, "win_count": 0, "total_r": Decimal("0")}
     )
 
-    for trade in closed.values("entry_datetime", "pnl_r", "status").iterator():
+    for trade in closed.values("entry_datetime", "pnl_r", "pnl_amount", "capital_basis").iterator():
         hour = trade["entry_datetime"].astimezone(tz).hour
         pnl = trade["pnl_r"] or Decimal("0")
         groups[hour]["trade_count"] += 1
         groups[hour]["total_r"] += pnl
 
-        if (trade["status"] or _auto_status(pnl, threshold)) == "WIN":
+        if _trade_status(threshold, trade) == "WIN":
             groups[hour]["win_count"] += 1
 
     result = []
@@ -468,3 +493,47 @@ def recompute_imported_pnl(journal: Journal) -> int:
         Trade.objects.bulk_update(trades_to_update, ["pnl_r"])
 
     return len(trades_to_update)
+
+
+def journal_balance(journal: Journal, before=None) -> Decimal:
+    """Starting capital plus the money PnL of the journal's real trades realized before `before`
+    (all of them when None). A trade is realized at its exit, or at its entry when it has none."""
+    balance = journal.starting_capital or Decimal("0")
+    trades = Trade.objects.filter(journal=journal, is_synthetic=False, pnl_amount__isnull=False)
+    if before is not None:
+        trades = trades.filter(Q(exit_datetime__lt=before) | Q(exit_datetime__isnull=True, entry_datetime__lt=before))
+    return balance + (trades.aggregate(total=Sum("pnl_amount"))["total"] or Decimal("0"))
+
+
+def refresh_trade_capital(journal: Journal, *, reset: bool = False) -> int:
+    """Measure each real trade against the journal's chosen capital, then work its money and R out again.
+
+    "balance": a trade's capital is the starting capital plus the money PnL of trades realized before
+    its entry. Trades are walked in entry order, so a trade's own result (which can depend on its
+    capital) is final before later trades count it. "starting": trades keep the capital saved when they
+    were entered; `reset` (the setting was just switched) sets them all to the current starting capital.
+    Returns the number of trades whose capital changed."""
+    import heapq
+
+    starting = journal.starting_capital or Decimal("0")
+    if journal.risk_capital != "balance" and not reset:
+        return 0
+    changed = 0
+    pending: list = []  # (realized_at, order, amount) of trades already walked, not yet in the balance
+    balance = starting
+    trades = Trade.objects.filter(journal=journal, is_synthetic=False).select_related("journal").order_by("entry_datetime", "id")
+    with transaction.atomic():
+        for order, trade in enumerate(trades.iterator()):
+            if journal.risk_capital == "balance":
+                while pending and pending[0][0] < trade.entry_datetime:
+                    balance += heapq.heappop(pending)[2]
+                capital = balance if balance > 0 else None
+            else:
+                capital = starting if starting > 0 else None
+            if trade.capital_basis != capital:
+                trade.capital_basis = capital
+                trade.save(update_fields=["capital_basis", "updated_at"])
+                changed += 1
+            if trade.pnl_amount is not None:
+                heapq.heappush(pending, (trade.exit_datetime or trade.entry_datetime, order, trade.pnl_amount))
+    return changed

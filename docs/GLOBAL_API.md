@@ -17,7 +17,7 @@ POST/PATCH/DELETE are not supported on these endpoints. Create/update/delete and
 - journal_type=trading (default) or backtest. Only /api/trades/ accepts journal_type=all for explicit mixed-type browsing. Performance rejects all-type blending.
 - include_synthetic=false (default); true explicitly includes sample records, independently of journal sample-data flags.
 - tz=<IANA timezone>; defaults to the personal timezone, then UTC.
-- start/end inclusive ISO calendar dates filter ENTRY timestamps in that timezone. Reversed/invalid ranges and invalid timezones return 400. Realized series and temporal breakdowns group EXIT timestamps.
+- start/end inclusive ISO calendar dates filter ENTRY timestamps in that timezone. Reversed/invalid ranges and invalid timezones return 400. Realized series and temporal breakdowns group EXIT timestamps, or ENTRY timestamps for results without an exit.
 - search matches asset symbol, plain notes or journal name. status=OPEN|WIN|LOSS|BE|UNKNOWN filters originating-journal outcomes. asset/setup are exact catalog IDs, not names. side, session and trend_direction are exact filters.
 - Trades: page/page_size; default 20, at most 100 even if compact=1 is supplied. ordering accepts entry_datetime, exit_datetime, id, pnl_r, asset__symbol, journal__name and created_at, with optional minus prefixes. A stable ID tie-breaker is always applied; null numeric results sort last. Cross-currency monetary ordering is rejected.
 - Performance: period=daily|monthly|yearly (default monthly) selects cumulative-series buckets. It does not change the underlying eligible sample.
@@ -26,9 +26,9 @@ All scope/source/type/search/status/date/catalog filters are applied before pagi
 
 ## Metrics and eligibility
 
-metrics contains total_trades, open_count (no exit), closed_count (exit recorded), r_eligible_count, missing_r_count (closed without R), wins, losses, break_even, win_rate, total_r, average_r, expectancy_r, gross_gain_r, gross_loss_r and profit_factor_r.
+metrics contains total_trades, open_count (no exit and no R), closed_count (exit or R recorded), r_eligible_count, missing_r_count (closed without R), wins, losses, break_even, win_rate, total_r, average_r, expectancy_r, gross_gain_r, gross_loss_r and profit_factor_r.
 
-Eligible R outcomes require an exit and a non-null recorded pnl_r. Zero is eligible; missing is not zero. Each eligible outcome uses its own journal's break_even_method/value through the existing be_threshold_r/_status_filters services, respecting valid manual status overrides. Open trades remain open regardless of a provisional R value; closed records without R have the explicit UNKNOWN status on global reads. Legacy scoped semantics remain untouched.
+An exit date or a recorded pnl_r closes a trade (product decision, 2026-12-24). Eligible R outcomes require a non-null recorded pnl_r; an exit date is not needed. Zero is eligible; missing is not zero. Each eligible outcome uses its own journal's break_even_method/value through the existing be_threshold_r/_status_filters services, respecting valid manual status overrides. Closed records without R have the explicit UNKNOWN status. Journal-scoped reads follow the same rule.
 
 Win rate = wins / (eligible wins + losses + break-even) × 100. It is never an average of journal rates. Total R sums valid realized recorded R. Average R and expectancy_r divide that sum by the eligible count. Normalized profit factor = sum of positive realized R / absolute sum of negative realized R, independent of manual outcome labels. It is null when there is no negative-R denominator. This explicitly named R ratio can differ from legacy scoped profit-factor classification in threshold/manual-override edge cases; scoped calculations were not changed.
 
@@ -38,7 +38,7 @@ currencies groups closed, non-null recorded pnl_amount by the journal's currency
 
 ## Normalized series and drawdown
 
-The canonical input is recorded pnl_r; no R is reconstructed from cash or capital. Starting from zero, eligible trades are ordered by exit_datetime then stable trade ID. The existing calculate_max_drawdown reducer computes exact trade-level peak-to-trough normalized drawdown on a streaming iterator, including movements within a bucket. It is not an average/sum of journal drawdowns.
+The canonical input is recorded pnl_r; no R is reconstructed from cash or capital. Starting from zero, eligible trades are ordered by exit_datetime (entry_datetime when no exit is recorded) then stable trade ID. The existing calculate_max_drawdown reducer computes exact trade-level peak-to-trough normalized drawdown on a streaming iterator, including movements within a bucket. It is not an average/sum of journal drawdowns.
 
 series sums eligible realized R into the requested local closing-date buckets, then accumulates those bucket totals. Point dates identify buckets (daily/monthly/yearly); lines connect period observations and do not claim intraperiod financial equity. Empty buckets are not invented records. normalized_max_drawdown_r is exact at trade resolution even though the graph is bucketed. Neither series nor drawdown is actual account equity/financial drawdown.
 

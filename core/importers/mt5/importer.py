@@ -167,11 +167,12 @@ def _persist(
                 side=row["side"],
                 entry_datetime=row["entry_datetime"],
                 exit_datetime=row.get("exit_datetime"),
-                commission=row.get("commission"),
-                swap=row.get("swap"),
+                # Fields the trader deleted stay empty.
+                commission=None if "commission" in journal.deleted_fields else row.get("commission"),
+                swap=None if "swap" in journal.deleted_fields else row.get("swap"),
                 pnl_r=row.get("pnl_r"),
                 pnl_amount=row.get("raw_profit"),
-                notes=row.get("notes"),
+                notes=None if "notes" in journal.deleted_fields else row.get("notes"),
                 # risk_percent intentionally null — not computable from MT5 HTML in Phase 1
             )
 
@@ -201,5 +202,8 @@ def _persist(
     batch.trades_skipped = skipped
     batch.trades_failed = failed
     batch.save(update_fields=["trades_created", "trades_skipped", "trades_failed"])
+    if created and journal.risk_capital == "balance":
+        from core.services import refresh_trade_capital
+        refresh_trade_capital(journal)
 
     return ImportResult(batch=batch, failures=failures)

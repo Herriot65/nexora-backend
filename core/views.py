@@ -26,7 +26,8 @@ from .serializers import (
     TradeCustomFieldSerializer,
 )
 from .services import (
-    be_threshold_r,
+    BreakEven,
+    refresh_trade_capital,
     get_career_data,
     get_dashboard_summary,
     get_equity_curve,
@@ -52,9 +53,16 @@ class JournalViewSet(viewsets.ModelViewSet):
 
     def perform_update(self, serializer):
         old_capital = serializer.instance.starting_capital
+        old_basis = serializer.instance.risk_capital
         journal = serializer.save()
         if journal.starting_capital != old_capital:
             recompute_imported_pnl(journal)
+        # Switching the capital choice measures every trade again; in balance mode a new starting
+        # capital moves every balance.
+        if journal.risk_capital != old_basis:
+            refresh_trade_capital(journal, reset=True)
+        elif journal.starting_capital != old_capital:
+            refresh_trade_capital(journal)
 
     def perform_destroy(self, instance):
         with transaction.atomic():
@@ -277,6 +285,28 @@ class TradeCustomFieldFromBuiltInView(JournalScopedMixin, APIView):
         return Response({**data, "value": value, "cleared": lost}, status=status.HTTP_201_CREATED)
 
 
+class BuiltInFieldDeleteView(JournalScopedMixin, APIView):
+    """Delete optional built-in trade fields and every value saved in them.
+
+    POST {"fields": [...], "dry_run": true} only counts what would go."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        from . import field_deletion
+        fields = request.data.get("fields") if isinstance(request.data, dict) else None
+        if not isinstance(fields, list) or not fields or not all(isinstance(f, str) for f in fields):
+            raise serializers.ValidationError({"fields": "List the fields to delete."})
+        unknown = sorted(set(fields) - field_deletion.DELETABLE)
+        if unknown:
+            raise serializers.ValidationError({"fields": f"These fields can't be deleted: {', '.join(unknown)}."})
+        journal = self.get_journal()
+        fields = sorted(set(fields))
+        if request.data.get("dry_run"):
+            return Response(field_deletion.preview(journal, fields))
+        counts = field_deletion.delete_fields(journal, fields)
+        return Response({**counts, "deleted_fields": journal.deleted_fields})
+
+
 class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = TradeCustomFieldSerializer
@@ -468,7 +498,14 @@ class TradeListCreateView(JournalScopedMixin, generics.ListCreateAPIView):
         return context
 
     def perform_create(self, serializer):
-        serializer.save(journal=self.get_journal())
+        trade = serializer.save(journal=self.get_journal())
+        _refresh_balances(trade)
+
+
+def _refresh_balances(trade):
+    """In balance mode a trade's result moves the capital of the trades after it."""
+    if trade.journal.risk_capital == "balance" and refresh_trade_capital(trade.journal):
+        trade.refresh_from_db()
 
 
 class TradeDetailView(JournalScopedMixin, generics.RetrieveUpdateDestroyAPIView):
@@ -488,6 +525,15 @@ class TradeDetailView(JournalScopedMixin, generics.RetrieveUpdateDestroyAPIView)
         context["journal"] = self.get_journal()
         return context
 
+    def perform_update(self, serializer):
+        _refresh_balances(serializer.save())
+
+    def perform_destroy(self, instance):
+        journal = instance.journal
+        super().perform_destroy(instance)
+        if journal.risk_capital == "balance":
+            refresh_trade_capital(journal)
+
 
 class _AnalyticsBase(JournalScopedMixin, APIView):
     permission_classes = [IsAuthenticated]
@@ -496,7 +542,7 @@ class _AnalyticsBase(JournalScopedMixin, APIView):
         return Trade.objects.filter(journal=self.get_journal())
 
     def get_be_threshold(self):
-        return be_threshold_r(self.get_journal())
+        return BreakEven.of(self.get_journal())
 
 
 class DashboardSummaryView(_AnalyticsBase):

@@ -46,10 +46,10 @@ def test_weighted_outcomes_and_missing_currency_values(scope_data):
 
 
 @pytest.mark.django_db
-def test_per_journal_thresholds_overrides_type_source_archive_and_missing(scope_data):
+def test_per_journal_thresholds_ignored_stored_status_type_source_archive_and_missing(scope_data):
     client, a, b = scope_data
     trade(a, .25); trade(b, .25)
-    trade(a, 2, status="LOSS")
+    trade(a, 2, status="LOSS")  # A status saved by hand on an older trade no longer overrides the PnL
     trade(a, None); trade(a, None, closed=False)
     trade(a, 1000, synthetic=True)
     archived = JournalFactory(user=a.user, is_archived=True)
@@ -57,7 +57,7 @@ def test_per_journal_thresholds_overrides_type_source_archive_and_missing(scope_
     trade(archived, 999); trade(backtest, 888)
     m = client.get("/api/dashboard/summary/").data["metrics"]
     assert m["total_trades"] == 105 and m["r_eligible_count"] == 103
-    assert m["break_even"] == 1 and m["wins"] == 54 and m["losses"] == 48
+    assert m["break_even"] == 1 and m["wins"] == 55 and m["losses"] == 47
     assert m["missing_r_count"] == 1 and m["open_count"] == 1 and m["closed_count"] == 104
     assert m["total_r"] == 8.5
     assert client.get("/api/dashboard/summary/?include_synthetic=true").data["metrics"]["total_r"] == 1008.5
@@ -125,11 +125,16 @@ def test_trade_level_realized_drawdown_is_not_bucket_drawdown():
     assert data['metrics']['total_r']==1
     assert data['normalized_max_drawdown_r']==-4
     assert len(data['series'])==1 and data['series'][0]['cumulative_r']==1
+    # A PnL closes a trade without an exit; it is placed at its entry, before these exits.
     trade(journal,100,closed=False)
-    assert client.get('/api/dashboard/summary/').data['metrics']['total_r']==1
-    # Existing journal summary semantics/thresholds are not modified by global reads.
+    data=client.get('/api/analytics/performance/?period=daily').data
+    assert data['metrics']['total_r']==101 and data['metrics']['open_count']==0
+    assert [row['total_r'] for row in data['series']]==[100,1]
+    assert data['normalized_max_drawdown_r']==-4
+    assert client.get('/api/trades/?status=OPEN').data['count']==0
+    # Journal summaries follow the same rule.
     scoped=client.get(f'/api/journals/{journal.pk}/dashboard/summary/').data
-    assert scoped['total_r']==1
+    assert scoped['total_r']==101
 
 
 @pytest.mark.django_db

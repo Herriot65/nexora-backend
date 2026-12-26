@@ -9,7 +9,8 @@ from django.db.models.functions import Lower
 
 class Journal(models.Model):
     JOURNAL_TYPE_CHOICES = [("trading", "Trading"), ("backtest", "Backtest")]
-    BREAK_EVEN_METHOD_CHOICES = [("ratio", "Ratio"), ("profit", "Profit")]
+    BREAK_EVEN_METHOD_CHOICES = [("ratio", "Ratio"), ("profit", "Profit"), ("percent", "% of capital")]
+    RISK_CAPITAL_CHOICES = [("starting", "Starting capital"), ("balance", "Current balance")]
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="journals")
     name = models.CharField(max_length=255)
@@ -23,6 +24,11 @@ class Journal(models.Model):
     rating_style = models.CharField(max_length=10, choices=[("score", "Score"), ("stars", "Stars")], default="score")
     break_even_method = models.CharField(max_length=10, choices=BREAK_EVEN_METHOD_CHOICES, default="ratio")
     break_even_value = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    # The capital a trade's risk % and % PnL are measured against: the starting capital, or the balance
+    # when the trade was entered (starting capital plus the money PnL of trades realized before it).
+    risk_capital = models.CharField(max_length=10, choices=RISK_CAPITAL_CHOICES, default="starting")
+    # Optional built-in trade fields the trader deleted, values included; see core.field_deletion.
+    deleted_fields = models.JSONField(default=list, blank=True)
     is_archived = models.BooleanField(default=False, db_index=True)
     synthetic_data_enabled = models.BooleanField(default=False)
     synthetic_catalog_ids = models.JSONField(default=dict, blank=True)
@@ -185,6 +191,10 @@ class Trade(models.Model):
     risk_amount = models.DecimalField(max_digits=20, decimal_places=6, null=True, blank=True)
     pnl_amount = models.DecimalField(max_digits=20, decimal_places=6, null=True, blank=True)
     pnl_r = models.DecimalField(max_digits=14, decimal_places=6, null=True, blank=True)
+    # Which value of each pair was given (typed, or sent by an integration); the other is worked out
+    # from it when the risk or the capital is known, and left empty otherwise.
+    risk_input = models.CharField(max_length=7, choices=[("PERCENT", "%"), ("AMOUNT", "Amount")], default="PERCENT")
+    pnl_input = models.CharField(max_length=6, choices=[("R", "R"), ("AMOUNT", "Amount")], default="R")
     commission = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     swap = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
 
@@ -199,7 +209,7 @@ class Trade(models.Model):
     emotions = models.ManyToManyField(EmotionTag, through="TradeEmotion")
     mistakes = models.ManyToManyField(MistakeTag, through="TradeMistake", blank=True)
 
-    # null = auto-derive (pnl_r > 0 → WIN, < 0 → LOSS, == 0 → BE, no exit → OPEN)
+    # null = auto-derive (pnl_r > 0 → WIN, < 0 → LOSS, == 0 → BE, no pnl_r and no exit → OPEN)
     status = models.CharField(max_length=10, choices=Status.choices, null=True, blank=True)
     notes = models.TextField(null=True, blank=True)
     notes_document = models.JSONField(default=dict, blank=True)
@@ -212,16 +222,24 @@ class Trade(models.Model):
     def save(self, *args, **kwargs):
         if self._state.adding:
             self.capital_basis = self.journal.starting_capital if self.journal.starting_capital > 0 else None
-        if self.capital_basis and self.risk_percent is not None:
-            self.risk_amount = (self.capital_basis * Decimal(str(self.risk_percent)) / 100).quantize(Decimal("0.000001"))
+        step = Decimal("0.000001")
+        if self.risk_input == "AMOUNT":
+            amount = self.risk_amount
+            self.risk_percent = (amount / self.capital_basis * 100).quantize(step) if amount is not None and self.capital_basis else None
+        elif self.capital_basis and self.risk_percent is not None:
+            self.risk_amount = (self.capital_basis * Decimal(str(self.risk_percent)) / 100).quantize(step)
         else:
             self.risk_amount = None
-        if self.risk_amount and self.pnl_r is not None:
-            self.pnl_amount = (self.risk_amount * Decimal(str(self.pnl_r))).quantize(Decimal("0.000001"))
+        if self.pnl_input == "AMOUNT":
+            amount = self.pnl_amount
+            self.pnl_r = (amount / self.risk_amount).quantize(step) if amount is not None and self.risk_amount else None
+        elif self.risk_amount and self.pnl_r is not None:
+            self.pnl_amount = (self.risk_amount * Decimal(str(self.pnl_r))).quantize(step)
         elif self.pnl_r is None and not self._state.adding:
             self.pnl_amount = None
-        if kwargs.get("update_fields") and {"risk_percent", "pnl_r"}.intersection(kwargs["update_fields"]):
-            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"risk_amount", "pnl_amount"}
+        money_fields = {"capital_basis", "risk_percent", "risk_amount", "pnl_r", "pnl_amount", "risk_input", "pnl_input"}
+        if kwargs.get("update_fields") and money_fields.intersection(kwargs["update_fields"]):
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | money_fields
         super().save(*args, **kwargs)
 
     def clean(self) -> None:

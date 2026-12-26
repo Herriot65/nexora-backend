@@ -7,11 +7,18 @@ from rest_framework.views import APIView
 from .global_scope import resolve_scope
 from .global_analytics import performance
 from .serializers import TradeSerializer, JournalSerializer
+
+
+class TradeJournalSerializer(JournalSerializer):
+    """The journal shown beside each trade, without its balance (one query per row)."""
+    class Meta(JournalSerializer.Meta):
+        fields = tuple(f for f in JournalSerializer.Meta.fields if f != "current_balance")
+
 from .pagination import JournalPagination
 
 
 class GlobalTradeSerializer(TradeSerializer):
-    journal = JournalSerializer(read_only=True)
+    journal = TradeJournalSerializer(read_only=True)
 
     class Meta(TradeSerializer.Meta):
         fields = (*TradeSerializer.Meta.fields, "journal", "is_synthetic")

@@ -7,7 +7,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import ValidationError
 
 from .models import Journal, Trade
-from .services import _status_filters, be_threshold_r
+from .services import BreakEven
 
 
 def resolve_scope(request, *, performance=False):
@@ -40,11 +40,11 @@ def resolve_scope(request, *, performance=False):
     # Reuse the exact journal threshold conversion and manual-override predicates.
     groups = {name: Q(pk__in=[]) for name in ("wins", "losses", "break_even")}
     for journal in journals:
-        for name, condition in _status_filters(be_threshold_r(journal)).items():
+        for name, condition in BreakEven.of(journal).filters().items():
             groups[name] |= Q(journal_id=journal.pk) & condition
     qs = qs.annotate(scope_status=Case(
-        When(exit_datetime__isnull=True, then=Value("OPEN")),
-        When(pnl_r__isnull=True, then=Value("UNKNOWN")),
+        When(exit_datetime__isnull=True, pnl_r__isnull=True, pnl_amount__isnull=True, then=Value("OPEN")),
+        When(pnl_r__isnull=True, pnl_amount__isnull=True, then=Value("UNKNOWN")),
         When(groups["wins"], then=Value("WIN")),
         When(groups["losses"], then=Value("LOSS")),
         default=Value("BE"), output_field=CharField(),

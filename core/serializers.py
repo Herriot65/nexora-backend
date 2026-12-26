@@ -1,4 +1,5 @@
 import math
+from decimal import Decimal
 
 from rest_framework import serializers
 
@@ -24,26 +25,41 @@ class JournalSerializer(serializers.ModelSerializer):
             "rating_style",
             "break_even_method",
             "break_even_value",
+            "risk_capital",
+            "current_balance",
+            "deleted_fields",
             "synthetic_data_enabled",
             "created_at",
             "updated_at",
         )
         read_only_fields = (
             "id",
+            "current_balance",
+            "deleted_fields",
             "synthetic_data_enabled",
             "created_at",
             "updated_at",
         )
 
+    current_balance = serializers.SerializerMethodField()
+
+    def get_current_balance(self, journal):
+        """Starting capital plus every realized money PnL: the capital a new trade is measured
+        against when the journal's risk follows the balance."""
+        from .services import journal_balance
+        return str(journal_balance(journal)) if journal.pk else None
+
     def validate(self, attrs):
-        # Money units need a capital to convert from; without it only % risk and R results make sense.
+        # Percent units are measured against a capital; money and R can be entered without one.
         capital = attrs.get("starting_capital", getattr(self.instance, "starting_capital", 0)) or 0
         if capital <= 0:
             errors = {}
-            if attrs.get("entry_risk_unit") == "USD":
-                errors["entry_risk_unit"] = "Set a starting capital before entering risk in money."
-            if attrs.get("entry_pnl_unit") in ("USD", "PCT"):
-                errors["entry_pnl_unit"] = "Set a starting capital before entering results in money or percent."
+            if attrs.get("entry_pnl_unit") == "PCT":
+                errors["entry_pnl_unit"] = "Set a starting capital before entering results in percent."
+            if attrs.get("break_even_method") == "percent":
+                errors["break_even_method"] = "Set a starting capital before using a break-even threshold in percent."
+            if attrs.get("risk_capital") == "balance":
+                errors["risk_capital"] = "Set a starting capital before measuring risk against the balance."
             if errors:
                 raise serializers.ValidationError(errors)
         return attrs
@@ -197,6 +213,8 @@ class TradeSerializer(serializers.ModelSerializer):
             "risk_amount",
             "pnl_amount",
             "pnl_r",
+            "risk_input",
+            "pnl_input",
             "commission",
             "swap",
             "reference_timeframe",
@@ -220,7 +238,13 @@ class TradeSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "created_at", "updated_at", "capital_basis", "risk_amount", "pnl_amount")
+        # status is kept for older trades but no longer set by hand: effective_status follows the PnL.
+        # risk_amount and pnl_amount can be sent instead of risk_percent and pnl_r: whichever of a pair is sent
+        # is kept as given and the other is worked out (risk_input and pnl_input say which was given).
+        read_only_fields = ("id", "created_at", "updated_at", "capital_basis", "risk_input", "pnl_input", "status")
+        extra_kwargs = {
+            "risk_amount": {"min_value": Decimal("0.000001")},
+        }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -230,6 +254,16 @@ class TradeSerializer(serializers.ModelSerializer):
             self.fields["setup_id"].queryset = SetupTag.objects.filter(journal=journal)
             self.fields["emotion_ids"].child_relation.queryset = EmotionTag.objects.filter(journal=journal)
             self.fields["mistake_ids"].child_relation.queryset = MistakeTag.objects.filter(journal=journal)
+            if "emotions" in (journal.deleted_fields or ()):
+                self.fields["emotion_ids"].required = False
+
+    def to_internal_value(self, data):
+        # A field the trader deleted takes no values again, from a stale draft or an old form.
+        journal = self.context.get("journal")
+        if journal and journal.deleted_fields and hasattr(data, "copy"):
+            from .field_deletion import drop_deleted
+            data = drop_deleted(journal, data.copy())
+        return super().to_internal_value(data)
 
     def get_effective_status(self, trade):
         from .services import effective_trade_status
@@ -261,11 +295,6 @@ class TradeSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(errors)
         return {**values, **resolved}
 
-    def validate_status(self, value):
-        if value == "OPEN":
-            raise serializers.ValidationError("OPEN cannot be set manually; it is derived from exit_datetime.")
-        return value
-
     def validate(self, attrs):
         exit_dt = attrs.get("exit_datetime", getattr(self.instance, "exit_datetime", None))
         entry_dt = attrs.get("entry_datetime", getattr(self.instance, "entry_datetime", None))
@@ -273,11 +302,34 @@ class TradeSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"exit_datetime": "Exit datetime must be after entry datetime."}
             )
+        self._resolve_money_inputs(attrs)
         if not self.instance and not attrs.get("asset_id") and not attrs.get("asset_symbol"):
             raise serializers.ValidationError(
                 {"asset_id": "Provide either asset_id or asset_symbol."}
             )
         return attrs
+
+    # (pair input, value sent as typed, value sent as money, input name for each)
+    MONEY_PAIRS = (("risk_input", "risk_percent", "risk_amount", "PERCENT"), ("pnl_input", "pnl_r", "pnl_amount", "R"))
+
+    def _resolve_money_inputs(self, attrs):
+        """Record which value of each pair was sent. When both are sent (a client echoing a whole
+        trade back), the trade keeps the input it already had."""
+        sent = getattr(self, "initial_data", {}) or {}
+        for input_name, unit_field, amount_field, unit_input in self.MONEY_PAIRS:
+            if amount_field in sent and unit_field not in sent:
+                attrs[input_name] = "AMOUNT"
+            elif unit_field in sent and amount_field not in sent:
+                attrs[input_name] = unit_input
+            elif amount_field in sent and unit_field in sent:
+                current = getattr(self.instance, input_name, unit_input)
+                attrs.pop(unit_field if current == "AMOUNT" else amount_field, None)
+        if attrs.get("risk_input", getattr(self.instance, "risk_input", "PERCENT")) == "AMOUNT":
+            amount = attrs.get("risk_amount")
+            journal = self.context.get("journal")
+            capital = self.instance.capital_basis if self.instance else (journal.starting_capital if journal else None)
+            if amount is not None and capital and capital > 0 and amount / capital * 100 >= 1000:
+                raise serializers.ValidationError({"risk_amount": "Risk cannot be ten times the starting capital or more."})
 
     def _resolve_asset(self, asset_id, asset_symbol, journal):
         if asset_id is not None:

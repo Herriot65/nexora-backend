@@ -353,20 +353,22 @@ def test_filters_and_sorting_apply_before_pagination(authenticated_client, journ
 
 
 @pytest.mark.django_db
-def test_status_filters_follow_be_rule_manual_overrides_and_open_trades(authenticated_client, journal):
+def test_status_filters_follow_be_rule_ignore_stored_status_and_open_trades(authenticated_client, journal):
     journal.break_even_value = Decimal("0.20")
     journal.save()
     for value in ["0.1", "-0.1", "1", "-1"]:
         TradeFactory(journal=journal, pnl_r=Decimal(value), status=None)
-    TradeFactory(journal=journal, pnl_r=Decimal("0.1"), status="WIN")
+    TradeFactory(journal=journal, pnl_r=Decimal("0.1"), status="WIN")  # Within the threshold: BE, whatever was saved
     TradeFactory(journal=journal, pnl_r=None, exit_datetime=None)
-    TradeFactory(journal=journal, pnl_r=Decimal("1"), exit_datetime=None)
+    TradeFactory(journal=journal, pnl_r=Decimal("1"), exit_datetime=None)  # A PnL alone closes the trade
+    TradeFactory(journal=journal, pnl_r=None)  # So does an exit alone, without a result
     url = f"/api/journals/{journal.id}/trades/"
-    for status, count in [("WIN", 2), ("LOSS", 1), ("BE", 2), ("OPEN", 2)]:
+    for status, count in [("WIN", 2), ("LOSS", 1), ("BE", 3), ("OPEN", 1)]:
         response = authenticated_client.get(url, {"status": status})
         assert response.status_code == 200
         assert response.data["count"] == count
         assert all(row["effective_status"] == status for row in response.data["results"])
+    assert [row["effective_status"] for row in authenticated_client.get(url).data["results"]].count("UNKNOWN") == 1
     assert authenticated_client.get(url, {"status": "not-a-status"}).status_code == 400
 
 
@@ -564,3 +566,85 @@ def test_rename_custom_field_keeps_id_type_options_and_values(authenticated_clie
     assert authenticated_client.patch(url, {"field_type": "unknown"}, format="json").status_code == 400
     foreign = TradeCustomField.objects.create(journal=JournalFactory(), section="setup", label="Private", field_type="text")
     assert authenticated_client.patch(f"/api/journals/{journal.pk}/custom-fields/{foreign.pk}/", {"label": "No access"}, format="json").status_code == 404
+
+
+@pytest.mark.django_db
+def test_status_cannot_be_set_by_hand(authenticated_client, journal):
+    """The result always follows the PnL (product decision, 2026-12-25); a sent status is ignored."""
+    url = f"/api/journals/{journal.id}/trades/"
+    created = authenticated_client.post(url, trade_payload(journal, pnl_r="2.00", status="LOSS"), format="json")
+    assert created.status_code == 201
+    assert created.data["status"] is None and created.data["effective_status"] == "WIN"
+    changed = authenticated_client.patch(f"{url}{created.data['id']}/", {"status": "LOSS", "pnl_r": "-1.00"}, format="json")
+    assert changed.status_code == 200
+    assert changed.data["status"] is None and changed.data["effective_status"] == "LOSS"
+
+
+def _money_trade(authenticated_client, journal, **fields):
+    """Post a trade with the given money fields only (no risk_percent / pnl_r unless passed)."""
+    payload = trade_payload(journal, **fields)
+    for key in ("risk_percent", "pnl_r"):
+        if key not in fields:
+            payload.pop(key)
+    return authenticated_client.post(f"/api/journals/{journal.id}/trades/", payload, format="json")
+
+
+@pytest.mark.django_db
+def test_money_pnl_and_risk_are_kept_as_given_and_r_is_worked_out(authenticated_client, journal):
+    """Money and risk are stored as entered (product decision, 2026-12-25); R follows from them."""
+    journal.starting_capital = Decimal("10000"); journal.save()
+    created = _money_trade(authenticated_client, journal, risk_amount="95.20", pnl_amount="187.40")
+    assert created.status_code == 201, created.data
+    data = created.data
+    assert (data["risk_input"], data["pnl_input"]) == ("AMOUNT", "AMOUNT")
+    assert Decimal(data["pnl_amount"]) == Decimal("187.40") and Decimal(data["risk_amount"]) == Decimal("95.20")
+    assert Decimal(data["risk_percent"]) == Decimal("0.952000")
+    assert Decimal(data["pnl_r"]) == (Decimal("187.40") / Decimal("95.20")).quantize(Decimal("0.000001"))
+    assert data["effective_status"] == "WIN"
+
+
+@pytest.mark.django_db
+def test_money_pnl_without_risk_keeps_the_money_and_leaves_r_empty(authenticated_client, journal):
+    created = _money_trade(authenticated_client, journal, pnl_amount="-40.00")
+    assert created.status_code == 201, created.data
+    assert created.data["pnl_r"] is None and Decimal(created.data["pnl_amount"]) == Decimal("-40.00")
+    # The trade is closed and classified from its money result.
+    assert created.data["effective_status"] == "LOSS"
+    url = f"/api/journals/{journal.id}/trades/"
+    assert [t["id"] for t in authenticated_client.get(url, {"status": "LOSS"}).data["results"]] == [created.data["id"]]
+    assert authenticated_client.get(url, {"status": "OPEN"}).data["results"] == []
+
+
+@pytest.mark.django_db
+def test_changing_the_risk_keeps_the_given_money_pnl(authenticated_client, journal):
+    journal.starting_capital = Decimal("10000"); journal.save()
+    created = _money_trade(authenticated_client, journal, risk_percent="1.00", pnl_amount="200.00")
+    assert Decimal(created.data["pnl_r"]) == Decimal("2")
+    changed = authenticated_client.patch(f"/api/journals/{journal.id}/trades/{created.data['id']}/", {"risk_percent": "0.50"}, format="json")
+    assert changed.status_code == 200
+    assert Decimal(changed.data["pnl_amount"]) == Decimal("200.00") and Decimal(changed.data["pnl_r"]) == Decimal("4")
+    # Typing R again makes R the given value; the money follows it.
+    typed = authenticated_client.patch(f"/api/journals/{journal.id}/trades/{created.data['id']}/", {"pnl_r": "1.00"}, format="json")
+    assert typed.data["pnl_input"] == "R" and Decimal(typed.data["pnl_amount"]) == Decimal("50")
+
+
+@pytest.mark.django_db
+def test_echoing_a_whole_trade_back_keeps_its_inputs(authenticated_client, journal):
+    journal.starting_capital = Decimal("10000"); journal.save()
+    created = _money_trade(authenticated_client, journal, risk_amount="100.00", pnl_amount="150.00").data
+    echoed = {key: created[key] for key in ("risk_percent", "risk_amount", "pnl_r", "pnl_amount")}
+    echoed["pnl_r"] = "9.00"  # stale derived value: the given money wins
+    changed = authenticated_client.patch(f"/api/journals/{journal.id}/trades/{created['id']}/", echoed, format="json")
+    assert changed.status_code == 200
+    assert Decimal(changed.data["pnl_amount"]) == Decimal("150.00") and Decimal(changed.data["pnl_r"]) == Decimal("1.5")
+
+
+@pytest.mark.django_db
+def test_risk_amount_must_be_positive_and_below_ten_times_capital(authenticated_client, journal):
+    journal.starting_capital = Decimal("1000"); journal.save()
+    url = f"/api/journals/{journal.id}/trades/"
+    payload = trade_payload(journal)
+    payload.pop("risk_percent")
+    for amount in ("0", "10000"):
+        response = authenticated_client.post(url, {**payload, "risk_amount": amount}, format="json")
+        assert response.status_code == 400 and "risk_amount" in response.data
