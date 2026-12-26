@@ -285,6 +285,28 @@ class TradeCustomFieldFromBuiltInView(JournalScopedMixin, APIView):
         return Response({**data, "value": value, "cleared": lost}, status=status.HTTP_201_CREATED)
 
 
+class BuiltInFieldDeleteView(JournalScopedMixin, APIView):
+    """Delete optional built-in trade fields and every value saved in them.
+
+    POST {"fields": [...], "dry_run": true} only counts what would go."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        from . import field_deletion
+        fields = request.data.get("fields") if isinstance(request.data, dict) else None
+        if not isinstance(fields, list) or not fields or not all(isinstance(f, str) for f in fields):
+            raise serializers.ValidationError({"fields": "List the fields to delete."})
+        unknown = sorted(set(fields) - field_deletion.DELETABLE)
+        if unknown:
+            raise serializers.ValidationError({"fields": f"These fields can't be deleted: {', '.join(unknown)}."})
+        journal = self.get_journal()
+        fields = sorted(set(fields))
+        if request.data.get("dry_run"):
+            return Response(field_deletion.preview(journal, fields))
+        counts = field_deletion.delete_fields(journal, fields)
+        return Response({**counts, "deleted_fields": journal.deleted_fields})
+
+
 class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = TradeCustomFieldSerializer

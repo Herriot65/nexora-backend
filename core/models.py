@@ -27,6 +27,8 @@ class Journal(models.Model):
     # The capital a trade's risk % and % PnL are measured against: the starting capital, or the balance
     # when the trade was entered (starting capital plus the money PnL of trades realized before it).
     risk_capital = models.CharField(max_length=10, choices=RISK_CAPITAL_CHOICES, default="starting")
+    # Optional built-in trade fields the trader deleted, values included; see core.field_deletion.
+    deleted_fields = models.JSONField(default=list, blank=True)
     is_archived = models.BooleanField(default=False, db_index=True)
     synthetic_data_enabled = models.BooleanField(default=False)
     synthetic_catalog_ids = models.JSONField(default=dict, blank=True)

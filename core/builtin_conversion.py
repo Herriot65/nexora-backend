@@ -77,6 +77,8 @@ def convert(journal, data):
     field, field_type, clear = data.get("field"), data.get("field_type"), data.get("clear_values", False)
     if field not in FIELDS:
         raise serializers.ValidationError({"field": "This field's type can't change."})
+    if field in (journal.deleted_fields or ()):
+        raise serializers.ValidationError({"field": "This field was deleted."})
     section, old_type = FIELDS[field]
     if field_type not in dict(TradeCustomField.TYPE_CHOICES) or field_type in {"files", "formula", old_type}:
         raise serializers.ValidationError({"field_type": "Pick another type."})

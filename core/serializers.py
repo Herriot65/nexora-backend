@@ -27,6 +27,7 @@ class JournalSerializer(serializers.ModelSerializer):
             "break_even_value",
             "risk_capital",
             "current_balance",
+            "deleted_fields",
             "synthetic_data_enabled",
             "created_at",
             "updated_at",
@@ -34,6 +35,7 @@ class JournalSerializer(serializers.ModelSerializer):
         read_only_fields = (
             "id",
             "current_balance",
+            "deleted_fields",
             "synthetic_data_enabled",
             "created_at",
             "updated_at",
@@ -252,6 +254,16 @@ class TradeSerializer(serializers.ModelSerializer):
             self.fields["setup_id"].queryset = SetupTag.objects.filter(journal=journal)
             self.fields["emotion_ids"].child_relation.queryset = EmotionTag.objects.filter(journal=journal)
             self.fields["mistake_ids"].child_relation.queryset = MistakeTag.objects.filter(journal=journal)
+            if "emotions" in (journal.deleted_fields or ()):
+                self.fields["emotion_ids"].required = False
+
+    def to_internal_value(self, data):
+        # A field the trader deleted takes no values again, from a stale draft or an old form.
+        journal = self.context.get("journal")
+        if journal and journal.deleted_fields and hasattr(data, "copy"):
+            from .field_deletion import drop_deleted
+            data = drop_deleted(journal, data.copy())
+        return super().to_internal_value(data)
 
     def get_effective_status(self, trade):
         from .services import effective_trade_status
