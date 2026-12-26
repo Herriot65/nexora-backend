@@ -100,3 +100,12 @@ def test_screenshot_upload_retry_has_stable_identity():
         assert first.data['id'] == second.data['id']
         assert upload.call_count == 1
         assert trade.screenshots.count() == 1
+
+
+def test_draft_from_the_core_only_form_saves_without_notes():
+    # The trade form lost its notes and screenshot sections on 2026-12-26: its drafts hold values only.
+    _journal, client, url = setup()
+    data = {"timezone": "UTC", "values": {"asset": "EURUSD", "risk_percent": "1"}, "pnlUnit": "R", "riskUnit": "%"}
+    response = client.put(url, {"revision": 0, "data": data}, format="json")
+    assert response.status_code == 200, response.data
+    assert client.get(url).data["data"]["values"] == data["values"]

@@ -28,13 +28,16 @@ def fields_url(journal):
 
 @pytest.mark.django_db
 def test_role_is_created_returned_and_survives_a_rename(client, journal):
-    created = client.post(fields_url(journal), {"section": "performance", "label": "Exit reason", "field_type": "select", "options": ["Target", "Stop"], "role": "exit_reason"}, format="json")
-    assert created.status_code == 201 and created.data["role"] == "exit_reason"
-    renamed = client.patch(f"{fields_url(journal)}{created.data['id']}/", {"label": "Why I closed"}, format="json")
+    created = client.post(fields_url(journal), {"section": "execution", "label": "Sell labels", "field_type": "select", "options": ["Short"], "role": "side_sell"}, format="json")
+    assert created.status_code == 201 and created.data["role"] == "side_sell"
+    renamed = client.patch(f"{fields_url(journal)}{created.data['id']}/", {"label": "Short labels"}, format="json")
     assert renamed.status_code == 200
-    assert renamed.data["label"] == "Why I closed" and renamed.data["role"] == "exit_reason"
+    assert renamed.data["label"] == "Short labels" and renamed.data["role"] == "side_sell"
     listed = client.get(fields_url(journal)).data
-    assert [field["role"] for field in listed] == ["exit_reason"]
+    assert [field["role"] for field in listed] == ["side_sell"]
+    # Exit reason was removed from the product (2026-12-26): no new exit reason field.
+    refused = client.post(fields_url(journal), {"section": "performance", "label": "Exit reason", "field_type": "select", "options": ["Target"], "role": "exit_reason"}, format="json")
+    assert refused.status_code == 400 and "role" in refused.data
 
 
 @pytest.mark.django_db

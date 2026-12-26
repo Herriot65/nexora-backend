@@ -49,7 +49,7 @@ def resolve_scope(request, *, performance=False):
         When(groups["losses"], then=Value("LOSS")),
         default=Value("BE"), output_field=CharField(),
     ))
-    for key in ("asset", "setup"):
+    for key in ("asset",):
         if params.get(key):
             if not params[key].isdecimal():
                 raise ValidationError({key: "Use a catalog ID, not a shared name."})
@@ -60,8 +60,8 @@ def resolve_scope(request, *, performance=False):
             raise ValidationError({"status": "Invalid outcome filter."})
         qs = qs.filter(scope_status=status)
     if params.get("search"):
-        qs = qs.filter(Q(asset__symbol__icontains=params["search"]) | Q(notes__icontains=params["search"]) | Q(journal__name__icontains=params["search"]))
-    for key in ("side", "session", "trend_direction"):
+        qs = qs.filter(Q(asset__symbol__icontains=params["search"]) | Q(journal__name__icontains=params["search"]))
+    for key in ("side",):
         if params.get(key):
             qs = qs.filter(**{key: params[key]})
     dates = {}

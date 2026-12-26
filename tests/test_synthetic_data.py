@@ -85,3 +85,64 @@ def test_disable_keeps_real_trades_added_while_enabled(client, journal):
 
     assert Trade.objects.filter(journal=journal).count() == 1
     assert Trade.objects.filter(pk=real_trade.pk).exists()
+
+
+# Sample data fills the core fields only (2026-12-26): the other built-in fields were removed from
+# the product. It earns a modest edge with losing runs and is measured like real trades.
+from core.models import EmotionTag, MistakeTag, SetupTag  # noqa: E402
+
+
+@pytest.mark.django_db
+def test_sample_trades_fill_the_core_fields_only(client, journal):
+    client.post(f"/api/journals/{journal.id}/synthetic-data/")
+    trades = Trade.objects.filter(journal=journal)
+    assert trades.count() > 200
+    assert not trades.filter(entry_datetime=None).exists() and not trades.filter(risk_percent=None).exists()
+    for field in ("setup", "session", "notes", "commission", "swap", "trade_score", "trend_direction",
+                  "reference_timeframe", "opportunity_timeframe", "entry_timeframe"):
+        assert not trades.exclude(**{field: None}).exists(), field
+    assert not trades.exclude(emotions=None).exists() and not trades.exclude(mistakes=None).exists()
+    assert not SetupTag.objects.filter(journal=journal).exists() and not EmotionTag.objects.filter(journal=journal).exists()
+    assert not MistakeTag.objects.filter(journal=journal).exists()
+    assert trades.filter(exit_datetime=None).count() == 3
+
+
+def _stats(journal):
+    results = [float(r) for r in Trade.objects.filter(journal=journal).exclude(pnl_r=None).order_by("entry_datetime").values_list("pnl_r", flat=True)]
+    streak = longest = 0
+    equity = peak = drawdown = 0.0
+    for r in results:
+        streak = streak + 1 if r < -0.15 else 0
+        longest = max(longest, streak)
+        equity += r
+        peak = max(peak, equity)
+        drawdown = max(drawdown, peak - equity)
+    return results, longest, drawdown
+
+
+@pytest.mark.django_db
+def test_results_show_a_modest_edge_with_losing_runs_and_near_flat_trades(client, journal):
+    client.post(f"/api/journals/{journal.id}/synthetic-data/")
+    results, longest, drawdown = _stats(journal)
+    expectancy = sum(results) / len(results)
+    wins = sum(r > 0.15 for r in results) / len(results)
+    assert 0.0 < expectancy < 0.35, expectancy
+    assert 0.33 < wins < 0.55, wins
+    assert longest >= 4 and drawdown >= 5, (longest, drawdown)
+    flat = [r for r in results if -0.15 <= r <= 0.15]
+    assert len(flat) > len(results) * 0.05 and any(r != 0 for r in flat)
+
+
+@pytest.mark.django_db
+def test_balance_mode_measures_sample_trades_against_the_running_balance(client, journal):
+    journal.starting_capital = Decimal("10000")
+    journal.risk_capital = "balance"
+    journal.save(update_fields=["starting_capital", "risk_capital"])
+    client.post(f"/api/journals/{journal.id}/synthetic-data/")
+    trades = list(Trade.objects.filter(journal=journal).order_by("entry_datetime"))
+    assert trades[0].capital_basis == Decimal("10000")
+    assert len({trade.capital_basis for trade in trades}) > 50
+    last = trades[-1]
+    realized = sum(t.pnl_amount for t in trades if t.pnl_amount is not None and t.exit_datetime < last.entry_datetime)
+    assert last.capital_basis == Decimal("10000") + realized
+    assert last.risk_amount == (last.capital_basis * last.risk_percent / 100).quantize(Decimal("0.000001"))

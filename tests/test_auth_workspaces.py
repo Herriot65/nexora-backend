@@ -133,3 +133,22 @@ def test_entry_configuration_scopes_persist_and_isolate_users():
     assert save(current, "journal", {"unknown": {"label": "Bad"}}).status_code == 400
     other.refresh_from_db()
     assert other.entry_configuration == {}
+
+
+@pytest.mark.django_db
+def test_adding_an_optional_field_back_saves_as_the_form_sends_it():
+    # The form marks a field it shows with "shown" and can add the exit reason back (2026-12-26 fix).
+    user = User.objects.create_user(email="shown@example.com", password="testpass123")
+    journal = Journal.objects.create(user=user, name="Shown")
+    client = APIClient()
+    client.force_authenticate(user=user)
+    fields = {"notes": {"label": "General trade notes", "visible": True, "shown": True},
+              "trade-exit-reason": {"label": "Exit reason", "visible": False, "shown": False},
+              "asset": {"label": "Asset", "visible": True}}
+    response = client.patch("/api/auth/me/", {"entry_configuration_update": {
+        "journal_id": journal.id, "scope": "journal", "fields": fields}}, format="json")
+    assert response.status_code == 200, response.data
+    assert response.data["entry_configuration"]["journals"][str(journal.id)] == fields
+    bad = {"notes": {"shown": "yes"}}
+    assert client.patch("/api/auth/me/", {"entry_configuration_update": {
+        "journal_id": journal.id, "scope": "journal", "fields": bad}}, format="json").status_code == 400
