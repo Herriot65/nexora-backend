@@ -87,42 +87,24 @@ def test_disable_keeps_real_trades_added_while_enabled(client, journal):
     assert Trade.objects.filter(pk=real_trade.pk).exists()
 
 
-# Sample data looks like a real journal (review of 2026-12-26): it fills only the fields the form
-# shows and the trader kept, earns a modest edge with losing runs, and is measured like real trades.
+# Sample data fills the core fields only (2026-12-26): the other built-in fields were removed from
+# the product. It earns a modest edge with losing runs and is measured like real trades.
 from core.models import EmotionTag, MistakeTag, SetupTag  # noqa: E402
 
 
-def show(user, journal, *fields):
-    user.entry_configuration = {"journals": {str(journal.id): {field: {"visible": True, "shown": True} for field in fields}}}
-    user.save(update_fields=["entry_configuration"])
-
-
 @pytest.mark.django_db
-def test_a_core_only_journal_gets_core_fields_only(client, journal):
+def test_sample_trades_fill_the_core_fields_only(client, journal):
     client.post(f"/api/journals/{journal.id}/synthetic-data/")
     trades = Trade.objects.filter(journal=journal)
     assert trades.count() > 200
-    assert not trades.exclude(setup=None).exists() and not trades.exclude(session=None).exists()
-    assert not trades.exclude(notes=None).exists() and not trades.exclude(commission=None).exists()
+    assert not trades.filter(entry_datetime=None).exists() and not trades.filter(risk_percent=None).exists()
+    for field in ("setup", "session", "notes", "commission", "swap", "trade_score", "trend_direction",
+                  "reference_timeframe", "opportunity_timeframe", "entry_timeframe"):
+        assert not trades.exclude(**{field: None}).exists(), field
+    assert not trades.exclude(emotions=None).exists() and not trades.exclude(mistakes=None).exists()
     assert not SetupTag.objects.filter(journal=journal).exists() and not EmotionTag.objects.filter(journal=journal).exists()
+    assert not MistakeTag.objects.filter(journal=journal).exists()
     assert trades.filter(exit_datetime=None).count() == 3
-
-
-@pytest.mark.django_db
-def test_shown_fields_are_filled_and_deleted_ones_stay_empty(client, user, journal):
-    show(user, journal, "setup", "session", "emotions", "mistakes", "trade_score", "reference_timeframe", "notes")
-    journal.deleted_fields = ["notes", "mistakes"]
-    journal.save(update_fields=["deleted_fields"])
-    client.post(f"/api/journals/{journal.id}/synthetic-data/")
-    trades = Trade.objects.filter(journal=journal)
-    closed = trades.exclude(exit_datetime=None)
-    assert not closed.filter(setup=None).exists() and not closed.filter(trade_score=None).exists()
-    assert set(trades.values_list("session", flat=True)) == {"London", "New York", "Asian"}
-    assert set(trades.values_list("reference_timeframe", flat=True)) <= {"H4", "D1"}
-    assert EmotionTag.objects.filter(journal=journal).exists()
-    # Deleted fields are neither filled nor given their lists back.
-    assert not trades.exclude(notes=None).exists() and not MistakeTag.objects.filter(journal=journal).exists()
-    assert not trades.exclude(commission=None).exists()  # Not shown on the form.
 
 
 def _stats(journal):

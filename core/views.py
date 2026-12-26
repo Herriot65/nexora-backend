@@ -1,7 +1,7 @@
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db import transaction, IntegrityError
-from django.db.models import ProtectedError, Case, When, F, Q, Value, FloatField, ExpressionWrapper
+from django.db.models import ProtectedError, Case, When, F, Value, FloatField, ExpressionWrapper
 from django.shortcuts import get_object_or_404
 from rest_framework import filters, generics, status, viewsets, serializers
 from rest_framework.parsers import MultiPartParser, JSONParser
@@ -10,16 +10,13 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .filters import TradeFilter, JournalTradeFilterBackend, TradeOrderingFilter
-from .models import Asset, EmotionTag, Journal, JournalOption, MistakeTag, SetupTag, Trade, TradeScreenshot, TradeCustomField
-from . import builtin_conversion, custom_field_types, field_conversion, field_options, journal_options
+from .models import Asset, Journal, Trade, TradeScreenshot, TradeCustomField
+from . import custom_field_types, field_conversion, field_options
 from .pagination import JournalPagination, TradePagination
 from .permissions import IsJournalOwner
 from .serializers import (
     AssetSerializer,
-    EmotionTagSerializer,
     JournalSerializer,
-    MistakeTagSerializer,
-    SetupTagSerializer,
     TradeScreenshotSerializer,
     TradeSerializer,
     AnalyticsTradeSerializer,
@@ -33,7 +30,6 @@ from .services import (
     get_equity_curve,
     get_performance_by_day,
     get_performance_by_hour,
-    get_pnl_by_setup,
     get_win_loss_distribution,
     recompute_imported_pnl,
 )
@@ -122,140 +118,6 @@ class AssetDetailView(CatalogDetailView):
     model = Asset
 
 
-class EmotionTagListCreateView(CatalogListCreateView):
-    serializer_class = EmotionTagSerializer
-    model = EmotionTag
-
-
-class EmotionTagDetailView(CatalogDetailView):
-    serializer_class = EmotionTagSerializer
-    model = EmotionTag
-
-
-class MistakeTagListCreateView(CatalogListCreateView):
-    serializer_class = MistakeTagSerializer
-    model = MistakeTag
-
-
-class MistakeTagDetailView(CatalogDetailView):
-    serializer_class = MistakeTagSerializer
-    model = MistakeTag
-
-
-class SetupTagListCreateView(CatalogListCreateView):
-    serializer_class = SetupTagSerializer
-    model = SetupTag
-
-
-class SetupTagDetailView(CatalogDetailView):
-    serializer_class = SetupTagSerializer
-    model = SetupTag
-
-
-def _option_data(option):
-    return {"id": option.id, "kind": option.kind, "value": option.value, "label": option.label,
-            "position": option.position, "is_archived": option.is_archived}
-
-
-def _clean_option_label(kind, label):
-    limit = JournalOption.MAX_LENGTH[kind]
-    if not isinstance(label, str) or not label.strip() or len(label.strip()) > limit or label.strip() == "__not_set__":
-        raise serializers.ValidationError({"label": f"Enter a name of 1–{limit} characters."})
-    return label.strip()
-
-
-def _clash(journal, kind, text, exclude=None):
-    """Another choice of this kind already uses this text as its value or its name."""
-    others = JournalOption.objects.filter(journal=journal, kind=kind, is_archived=False)
-    if exclude is not None:
-        others = others.exclude(pk=exclude.pk)
-    return others.filter(Q(value__iexact=text) | Q(label__iexact=text)).exists()
-
-
-class JournalOptionListCreateView(JournalScopedMixin, APIView):
-    """
-    GET  /api/journals/{id}/options/?kind=trend  — the journal's choices (archived ones included)
-    POST /api/journals/{id}/options/             — {kind, label, value?}: add a choice
-    """
-
-    permission_classes = [IsAuthenticated]
-
-    def get(self, request, journal_id):
-        journal = self.get_journal()
-        journal_options.sync(journal)
-        options = JournalOption.objects.filter(journal=journal)
-        kind = request.query_params.get("kind")
-        if kind:
-            if kind not in JournalOption.MAX_LENGTH:
-                raise serializers.ValidationError({"kind": "Use timeframe, trend or session."})
-            options = options.filter(kind=kind)
-        return Response([_option_data(option) for option in options])
-
-    def post(self, request, journal_id):
-        journal = self.get_journal()
-        journal_options.sync(journal)
-        kind = request.data.get("kind")
-        if kind not in JournalOption.MAX_LENGTH:
-            raise serializers.ValidationError({"kind": "Use timeframe, trend or session."})
-        label = _clean_option_label(kind, request.data.get("label"))
-        value = request.data.get("value") or label
-        if not isinstance(value, str) or not value.strip():
-            raise serializers.ValidationError({"value": "Enter a value."})
-        value = value.strip()[: JournalOption.MAX_LENGTH[kind]]
-        with transaction.atomic():
-            existing = JournalOption.objects.select_for_update().filter(journal=journal, kind=kind, value__iexact=value).first()
-            if existing is not None:
-                if not existing.is_archived:
-                    raise serializers.ValidationError({"label": "This option already exists."})
-                # Adding back a removed choice restores it, so its old trades join it again.
-                existing.is_archived = False
-                existing.label = label
-                existing.position = journal_options.next_position(journal, kind)
-                existing.save(update_fields=["is_archived", "label", "position"])
-                return Response(_option_data(existing))
-            if _clash(journal, kind, label):
-                raise serializers.ValidationError({"label": "This option already exists."})
-            if JournalOption.objects.filter(journal=journal, kind=kind, is_archived=False).count() >= 100:
-                raise serializers.ValidationError({"label": "Use up to 100 options."})
-            option = JournalOption.objects.create(journal=journal, kind=kind, value=value, label=label,
-                                                  position=journal_options.next_position(journal, kind))
-        return Response(_option_data(option), status=status.HTTP_201_CREATED)
-
-
-class JournalOptionDetailView(JournalScopedMixin, APIView):
-    """PATCH /api/journals/{id}/options/{pk}/ — {label?, position?, is_archived?}. Choices are never deleted."""
-
-    permission_classes = [IsAuthenticated]
-
-    def patch(self, request, journal_id, pk):
-        journal = self.get_journal()
-        option = get_object_or_404(JournalOption, pk=pk, journal=journal)
-        if not request.data or set(request.data) - {"label", "position", "is_archived"}:
-            raise serializers.ValidationError("Only the name, position and archived state can be changed.")
-        changed = []
-        if "label" in request.data:
-            label = _clean_option_label(option.kind, request.data["label"])
-            if _clash(journal, option.kind, label, exclude=option):
-                raise serializers.ValidationError({"label": "This option already exists."})
-            option.label = label
-            changed.append("label")
-        if "position" in request.data:
-            position = request.data["position"]
-            if type(position) is not int or not 0 <= position <= 10000:
-                raise serializers.ValidationError({"position": "Enter a position from 0 to 10000."})
-            option.position = position
-            changed.append("position")
-        if "is_archived" in request.data:
-            if not isinstance(request.data["is_archived"], bool):
-                raise serializers.ValidationError({"is_archived": "Use true or false."})
-            if not request.data["is_archived"] and _clash(journal, option.kind, option.label, exclude=option):
-                raise serializers.ValidationError({"label": "This option already exists."})
-            option.is_archived = request.data["is_archived"]
-            changed.append("is_archived")
-        option.save(update_fields=changed)
-        return Response(_option_data(option))
-
-
 class TradeCustomFieldListCreateView(CatalogListCreateView):
     serializer_class = TradeCustomFieldSerializer
     model = TradeCustomField
@@ -270,41 +132,6 @@ class TradeCustomFieldListCreateView(CatalogListCreateView):
                 serializer.save(journal=self.get_journal())
         except IntegrityError:
             raise serializers.ValidationError({"label": "A field with this name already exists in this section."})
-
-
-class TradeCustomFieldFromBuiltInView(JournalScopedMixin, APIView):
-    """Give a built-in field another type by copying its values into a new custom field."""
-    permission_classes = [IsAuthenticated]
-
-    def post(self, request, *args, **kwargs):
-        result = builtin_conversion.convert(self.get_journal(), request.data)
-        if isinstance(result, Response):
-            return result
-        definition, value, lost = result
-        data = TradeCustomFieldSerializer(definition, context={"request": request, "journal": self.get_journal()}).data
-        return Response({**data, "value": value, "cleared": lost}, status=status.HTTP_201_CREATED)
-
-
-class BuiltInFieldDeleteView(JournalScopedMixin, APIView):
-    """Delete optional built-in trade fields and every value saved in them.
-
-    POST {"fields": [...], "dry_run": true} only counts what would go."""
-    permission_classes = [IsAuthenticated]
-
-    def post(self, request, *args, **kwargs):
-        from . import field_deletion
-        fields = request.data.get("fields") if isinstance(request.data, dict) else None
-        if not isinstance(fields, list) or not fields or not all(isinstance(f, str) for f in fields):
-            raise serializers.ValidationError({"fields": "List the fields to delete."})
-        unknown = sorted(set(fields) - field_deletion.DELETABLE)
-        if unknown:
-            raise serializers.ValidationError({"fields": f"These fields can't be deleted: {', '.join(unknown)}."})
-        journal = self.get_journal()
-        fields = sorted(set(fields))
-        if request.data.get("dry_run"):
-            return Response(field_deletion.preview(journal, fields))
-        counts = field_deletion.delete_fields(journal, fields)
-        return Response({**counts, "deleted_fields": journal.deleted_fields})
 
 
 class TradeCustomFieldDeleteView(JournalScopedMixin, generics.DestroyAPIView):
@@ -468,7 +295,7 @@ class TradeListCreateView(JournalScopedMixin, generics.ListCreateAPIView):
     pagination_class = TradePagination
     filter_backends = [JournalTradeFilterBackend, filters.SearchFilter, TradeOrderingFilter]
     filterset_class = TradeFilter
-    search_fields = ["asset__symbol", "notes"]
+    search_fields = ["asset__symbol"]
     ordering_fields = ["entry_datetime", "created_at", "pnl_r", "pnl_amount", "pnl_percent", "display_pnl_r", "asset__symbol", "id"]
     ordering = ["-entry_datetime", "-id"]
 
@@ -484,13 +311,9 @@ class TradeListCreateView(JournalScopedMixin, generics.ListCreateAPIView):
                 pnl_percent=Case(When(capital_basis__gt=0, then=ExpressionWrapper(F("pnl_amount") * Value(100.0) / F("capital_basis"), output_field=FloatField())), default=Value(None), output_field=FloatField()),
                 display_pnl_r=Case(When(risk_amount__gt=0, then=ExpressionWrapper(F("pnl_amount") * Value(1.0) / F("risk_amount"), output_field=FloatField())), When(pnl_amount__isnull=False, then=Value(None)), default=F("pnl_r"), output_field=FloatField()),
             )
-            .select_related("asset", "setup")
-            .prefetch_related("emotions", "mistakes")
+            .select_related("asset")
         )
-
-        if self.request.method == "GET" and self.request.query_params.get("compact") == "1":
-            return queryset.defer("notes", "notes_document")
-        return queryset.prefetch_related("screenshots")
+        return queryset
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -516,8 +339,7 @@ class TradeDetailView(JournalScopedMixin, generics.RetrieveUpdateDestroyAPIView)
     def get_queryset(self):
         return (
             Trade.objects.filter(journal=self.get_journal())
-            .select_related("asset", "setup")
-            .prefetch_related("emotions", "mistakes", "screenshots")
+            .select_related("asset")
         )
 
     def get_serializer_context(self):
@@ -563,11 +385,6 @@ class EquityCurveView(_AnalyticsBase):
 class WinLossDistributionView(_AnalyticsBase):
     def get(self, request, journal_id):
         return Response(get_win_loss_distribution(self.get_trade_queryset(), self.get_be_threshold()))
-
-
-class PnlBySetupView(_AnalyticsBase):
-    def get(self, request, journal_id):
-        return Response(get_pnl_by_setup(self.get_trade_queryset()))
 
 
 class CareerView(_AnalyticsBase):

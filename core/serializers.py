@@ -159,6 +159,9 @@ class TradeCustomFieldSerializer(serializers.ModelSerializer):
         except custom_field_types.ConfigError as error:
             raise serializers.ValidationError({"config": str(error)})
         role = attrs.get("role")
+        if role == "exit_reason":
+            # Exit reason was removed from the product with the other optional built-in fields.
+            raise serializers.ValidationError({"role": "Exit reason is no longer a built-in field."})
         if role:
             # Built-in roles all drive a dropdown, and each exists at most once per journal.
             if attrs.get("field_type", "text") != "select":
@@ -170,33 +173,15 @@ class TradeCustomFieldSerializer(serializers.ModelSerializer):
 
 
 class TradeSerializer(serializers.ModelSerializer):
-    def validate_notes_document(self, value):
-        from .note_documents import validate_notes_document
-        return validate_notes_document(value)
-
-    trade_score = serializers.DecimalField(max_digits=4, decimal_places=2, min_value=0, max_value=10, allow_null=True, required=False, coerce_to_string=False)
     effective_status = serializers.SerializerMethodField()
     # Read-only nested output
     asset = _AssetBriefSerializer(read_only=True)
-    setup = _SetupTagBriefSerializer(read_only=True)
-    emotions = _EmotionTagBriefSerializer(many=True, read_only=True)
-    mistakes = _MistakeTagBriefSerializer(many=True, read_only=True)
-    screenshots = TradeScreenshotSerializer(many=True, read_only=True)
 
     # Write-only ID input
     asset_id = serializers.PrimaryKeyRelatedField(
         queryset=Asset.objects.none(), write_only=True, required=False, allow_null=True
     )
     asset_symbol = serializers.CharField(write_only=True, required=False)
-    setup_id = serializers.PrimaryKeyRelatedField(
-        queryset=SetupTag.objects.none(), write_only=True, required=False, allow_null=True
-    )
-    emotion_ids = serializers.PrimaryKeyRelatedField(
-        queryset=EmotionTag.objects.none(), many=True, write_only=True
-    )
-    mistake_ids = serializers.PrimaryKeyRelatedField(
-        queryset=MistakeTag.objects.none(), many=True, write_only=True, required=False
-    )
 
     class Meta:
         model = Trade
@@ -215,26 +200,11 @@ class TradeSerializer(serializers.ModelSerializer):
             "pnl_r",
             "risk_input",
             "pnl_input",
-            "commission",
-            "swap",
-            "reference_timeframe",
-            "trade_score",
-            "opportunity_timeframe",
-            "entry_timeframe",
-            "trend_direction",
-            "setup",
-            "setup_id",
-            "session",
-            "emotions",
-            "emotion_ids",
-            "mistakes",
-            "mistake_ids",
+            # Commission, swap, timeframes, score, trend, session, setup, emotions, mistakes, notes and
+            # screenshots were removed from the product (2026-12-26); their columns stay unused.
             "status",
-            "notes",
-            "notes_document",
             "custom_fields",
             "effective_status",
-            "screenshots",
             "created_at",
             "updated_at",
         )
@@ -251,19 +221,6 @@ class TradeSerializer(serializers.ModelSerializer):
         journal = self.context.get("journal")
         if journal:
             self.fields["asset_id"].queryset = Asset.objects.filter(journal=journal)
-            self.fields["setup_id"].queryset = SetupTag.objects.filter(journal=journal)
-            self.fields["emotion_ids"].child_relation.queryset = EmotionTag.objects.filter(journal=journal)
-            self.fields["mistake_ids"].child_relation.queryset = MistakeTag.objects.filter(journal=journal)
-            if "emotions" in (journal.deleted_fields or ()):
-                self.fields["emotion_ids"].required = False
-
-    def to_internal_value(self, data):
-        # A field the trader deleted takes no values again, from a stale draft or an old form.
-        journal = self.context.get("journal")
-        if journal and journal.deleted_fields and hasattr(data, "copy"):
-            from .field_deletion import drop_deleted
-            data = drop_deleted(journal, data.copy())
-        return super().to_internal_value(data)
 
     def get_effective_status(self, trade):
         from .services import effective_trade_status
@@ -345,36 +302,19 @@ class TradeSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         asset_id = validated_data.pop("asset_id", None)
         asset_symbol = validated_data.pop("asset_symbol", None)
-        setup = validated_data.pop("setup_id", None)
-        emotions = validated_data.pop("emotion_ids", [])
-        mistakes = validated_data.pop("mistake_ids", [])
         journal = validated_data.get("journal")
         asset = self._resolve_asset(asset_id, asset_symbol, journal)
-        trade = Trade.objects.create(asset=asset, setup=setup, **validated_data)
-        trade.emotions.set(emotions)
-        trade.mistakes.set(mistakes)
-        return trade
+        return Trade.objects.create(asset=asset, **validated_data)
 
     def update(self, instance, validated_data):
         asset_id = validated_data.pop("asset_id", None)
         asset_symbol = validated_data.pop("asset_symbol", None)
-        setup = validated_data.pop("setup_id", _UNSET)
-        emotions = validated_data.pop("emotion_ids", None)
-        mistakes = validated_data.pop("mistake_ids", None)
-
         asset = self._resolve_asset(asset_id, asset_symbol, instance.journal)
         if asset is not None:
             instance.asset = asset
-        if setup is not _UNSET:
-            instance.setup = setup
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
-
-        if emotions is not None:
-            instance.emotions.set(emotions)
-        if mistakes is not None:
-            instance.mistakes.set(mistakes)
         return instance
 
 
@@ -383,8 +323,7 @@ class AnalyticsTradeSerializer(TradeSerializer):
     analytics_only = serializers.BooleanField(default=True, read_only=True)
 
     class Meta(TradeSerializer.Meta):
-        fields = tuple(field for field in TradeSerializer.Meta.fields
-                       if field not in {"notes", "notes_document", "screenshots"}) + ("analytics_only",)
+        fields = TradeSerializer.Meta.fields + ("analytics_only",)
 
     def _analytic_keys(self):
         # Breakdown reads number, choice, checkbox, rating and date fields; text stays out of history reads.

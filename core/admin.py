@@ -46,8 +46,8 @@ class TradeScreenshotInline(admin.TabularInline):
 @admin.register(Trade)
 class TradeAdmin(admin.ModelAdmin):
     list_display = ("asset", "journal", "side", "status", "entry_datetime", "pnl_r")
-    list_filter = ("status", "side", "session", "trend_direction")
-    search_fields = ("asset__symbol", "notes")
+    list_filter = ("status", "side")
+    search_fields = ("asset__symbol",)
     inlines = [TradeScreenshotInline]
 
 

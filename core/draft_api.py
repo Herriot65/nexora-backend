@@ -33,6 +33,8 @@ def representation(draft):
 def validate_snapshot(data, journal, scope):
     if not isinstance(data, dict) or len(json.dumps(data)) > 1000000:
         raise serializers.ValidationError("Draft must be an object of at most 1 MB.")
+    # Notes sections and their images left the trade form on 2026-12-26; older drafts may still carry them.
+    data.setdefault("sections", [])
     if not isinstance(data.get("values"), dict) or not isinstance(data.get("sections"), list) or len(data["sections"]) > 50:
         raise serializers.ValidationError("Invalid draft fields or sections.")
     saved_id = data.get("savedTradeId")
@@ -70,7 +72,8 @@ def validate_snapshot(data, journal, scope):
                 images.append(attachment["digest"])
     if len(images) > 50:
         raise serializers.ValidationError("Use up to 50 draft attachments.")
-    validate_notes_document({"version": 1, "general": data.get("generalDocument"), "sections": note_sections})
+    if note_sections or data.get("generalDocument") is not None:
+        validate_notes_document({"version": 1, "general": data.get("generalDocument"), "sections": note_sections})
     return set(images)
 
 

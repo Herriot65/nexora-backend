@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import pytest
 from rest_framework.test import APIClient
 
-from tests.factories import JournalFactory, SetupTagFactory, TradeFactory, UserFactory
+from tests.factories import JournalFactory, TradeFactory, UserFactory
 
 
 def dt(value: str):
@@ -96,26 +96,6 @@ def test_win_loss_distribution(client, user, journal):
 
 
 @pytest.mark.django_db
-def test_pnl_by_setup_aggregation(client, user, journal):
-    pullback = SetupTagFactory(journal=journal, label="Pullback")
-    breakout = SetupTagFactory(journal=journal, label="Breakout")
-
-    TradeFactory(journal=journal, setup=pullback, pnl_r=Decimal("2.00"))
-    TradeFactory(journal=journal, setup=pullback, pnl_r=Decimal("-0.50"))
-    TradeFactory(journal=journal, setup=breakout, pnl_r=Decimal("-1.00"))
-    # Different journal — excluded
-    TradeFactory(pnl_r=Decimal("99.00"))
-
-    response = client.get(f"/api/journals/{journal.id}/analytics/pnl-by-setup/")
-
-    assert response.status_code == 200
-    assert response.data == [
-        {"setup": "Pullback", "total_r": 1.5},
-        {"setup": "Breakout", "total_r": -1.0},
-    ]
-
-
-@pytest.mark.django_db
 def test_analytics_return_has_data_false_when_no_trades(client, user, journal):
     # Journal exists but has no trades at all
     summary = client.get(f"/api/journals/{journal.id}/dashboard/summary/")
@@ -130,10 +110,6 @@ def test_analytics_return_has_data_false_when_no_trades(client, user, journal):
     curve = client.get(f"/api/journals/{journal.id}/analytics/equity-curve/")
     assert curve.status_code == 200
     assert curve.data == []
-
-    pnl = client.get(f"/api/journals/{journal.id}/analytics/pnl-by-setup/")
-    assert pnl.status_code == 200
-    assert pnl.data == []
 
     career = client.get(f"/api/journals/{journal.id}/analytics/career/")
     assert career.status_code == 200
@@ -175,14 +151,13 @@ def test_career_expectancy_includes_break_even_profit(journal):
 
 @pytest.mark.django_db
 def test_compact_history_reduces_requests_and_payload(client, journal):
-    import json
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
     from core.models import Trade
     from tests.factories import AssetFactory
 
     asset = AssetFactory(journal=journal)
-    trades = TradeFactory.build_batch(126, journal=journal, asset=asset, notes="Journal notes " * 1000)
+    trades = TradeFactory.build_batch(126, journal=journal, asset=asset)
     Trade.objects.bulk_create(trades)
     url = f"/api/journals/{journal.id}/trades/"
     full = client.get(url, {"page_size": 1000})
@@ -195,15 +170,12 @@ def test_compact_history_reduces_requests_and_payload(client, journal):
     assert len(queries) <= 6  # Query count stays constant as trade count grows.
     row = compact.data["results"][0]
     assert row["analytics_only"] is True
-    assert {"notes", "screenshots"}.isdisjoint(row)  # Analytic custom fields stay, for Breakdown.
     full_row = next(item for item in full.data["results"] if item["id"] == row["id"]) if any(item["id"] == row["id"] for item in full.data["results"]) else client.get(f"{url}{row['id']}/").data
     for key, value in row.items():
         if key != "analytics_only":
             assert full_row[key] == value
-    assert len(json.dumps(compact.data)) < len(json.dumps(full.data)) / 4
-    detail = client.get(f"{url}{row['id']}/")
-    assert detail.data["notes"] == "Journal notes " * 1000
-    assert "screenshots" in detail.data
+    # Notes and screenshots were removed (2026-12-26), so no trade carries them any more.
+    assert {"notes", "notes_document", "screenshots"}.isdisjoint(client.get(f"{url}{row['id']}/").data)
     assert client.get(url, {"compact": "1", "ordering": "-pnl_percent"}).status_code == 200
 
 

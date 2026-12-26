@@ -31,7 +31,6 @@ class JournalTradeFilterBackend(DjangoFilterBackend):
 class TradeFilter(django_filters.FilterSet):
     status = django_filters.ChoiceFilter(choices=[(value, value) for value in ["OPEN", "WIN", "LOSS", "BE"]], method="filter_status")
     asset = django_filters.NumberFilter(field_name="asset_id")
-    setup = django_filters.NumberFilter(field_name="setup_id")
 
     def __init__(self, *args, journal=None, **kwargs):
         self.journal = journal
@@ -47,11 +46,8 @@ class TradeFilter(django_filters.FilterSet):
         model = Trade
         fields = (
             "asset",
-            "setup",
             "side",
             "status",
-            "trend_direction",
-            "session",
             "entry_datetime__gte",
             "entry_datetime__lte",
         )

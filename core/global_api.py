@@ -40,7 +40,7 @@ class GlobalTradesView(generics.ListAPIView):
             raise serializers.ValidationError({"ordering": "Unsupported ordering field; money cannot be ranked across currencies."})
         ordering = [F(field.lstrip("-")).desc(nulls_last=True) if field.startswith("-") else F(field).asc(nulls_last=True) for field in fields]
         ordering.append(F("id").asc())
-        return qs.select_related("journal", "asset", "setup").prefetch_related("emotions", "mistakes", "screenshots").order_by(*ordering)
+        return qs.select_related("journal", "asset").order_by(*ordering)
 
 
 class GlobalPerformanceView(APIView):

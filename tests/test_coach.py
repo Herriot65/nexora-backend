@@ -198,22 +198,6 @@ def test_dst_preserves_wall_clock_and_avoids_repeated_hour():
 
 
 @pytest.mark.django_db
-def test_screenshots_require_opt_in_and_trusted_storage_origin(journal, settings):
-    from core.models import TradeScreenshot
-    settings.SUPABASE_URL = "https://trusted.supabase.co"
-    trade = TradeFactory(journal=journal)
-    for image_url in ["https://trusted.supabase.co/storage/v1/object/public/trade-screenshots/one.png", "https://untrusted.example/other.png", "http://trusted.supabase.co/insecure.png"]:
-        TradeScreenshot.objects.create(trade=trade, image_url=image_url)
-    execute, _, images = tools_for(journal, {"period": "week"})
-    assert execute("get_screenshots", {"trade_id": trade.pk}).get("error")
-    assert not images
-    execute, _, images = tools_for(journal, {"period": "week", "screenshots": True})
-    execute("get_screenshots", {"trade_id": trade.pk})
-    assert len(images) == 1
-    assert images[0]["url"].startswith("https://trusted.supabase.co/")
-
-
-@pytest.mark.django_db
 @pytest.mark.parametrize("provider_name", ["openai", "gemini", "groq"])
 def test_provider_error_never_exposes_secret(journal, settings, provider_name):
     settings.COACH_PROVIDER = provider_name
@@ -227,40 +211,14 @@ def test_provider_error_never_exposes_secret(journal, settings, provider_name):
 
 
 @pytest.mark.django_db
-def test_tools_read_current_rich_notes_and_canonical_status(journal):
+def test_tools_read_canonical_status_and_no_removed_fields(journal):
     journal.break_even_value = Decimal("0.5")
     journal.save()
-    document = {
-        "version": 1,
-        "general": {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Waited for confirmation", "marks": [{"type": "bold"}]}]}]},
-        "sections": [{"id": "after", "title": "After the session", "content": {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Kept risk small"}]}]}, "image_layout": [["999"]]}],
-    }
-    trade = TradeFactory(journal=journal, notes="Old plain-text note", notes_document=document, pnl_r=Decimal("0.25"), trend_direction="My custom trend", session="My session")
+    TradeFactory(journal=journal, notes="Old note", pnl_r=Decimal("0.25"), session="My session")
     execute, _, _ = tools_for(journal, {"period": "week"})
     row = execute("get_trades", {})["trades"][0]
-    assert row["notes"] == "Waited for confirmation\n\nAfter the session:\nKept risk small"
     assert row["effective_status"] == "BE"
-    assert row["trend"] == "My custom trend"
-    assert row["session"] == "My session"
-    assert "image_layout" not in row["notes"] and "999" not in row["notes"]
-    assert "Old plain-text note" not in row["notes"]
-    # Clearing the authoritative document must not resurrect its text mirror.
-    trade.notes_document = {"version": 1, "general": {"type": "doc", "content": []}, "sections": []}
-    trade.save()
-    assert execute("get_trades", {})["trades"][0]["notes"] == ""
-
-
-@pytest.mark.django_db
-def test_moved_screenshot_uses_current_note_section(journal, settings):
-    from core.models import TradeScreenshot
-    settings.SUPABASE_URL = "https://trusted.supabase.co"
-    trade = TradeFactory(journal=journal)
-    shot = TradeScreenshot.objects.create(trade=trade, section="Old placement", display_width=50, image_url="https://trusted.supabase.co/storage/v1/object/public/trade-screenshots/one.png")
-    trade.notes_document = {"version": 1, "general": {"type": "doc"}, "sections": [{"id": "after", "title": "After entry", "content": {"type": "doc"}, "image_layout": [[str(shot.pk)]]}]}
-    trade.save()
-    execute, _, images = tools_for(journal, {"period": "week", "screenshots": True})
-    execute("get_screenshots", {"trade_id": trade.pk})
-    assert images[0]["section"] == "After entry"
+    assert {"notes", "session", "trend", "setup", "emotions", "mistakes", "score"}.isdisjoint(row)
 
 
 @pytest.mark.django_db
@@ -343,39 +301,6 @@ def test_provider_environment_defaults(monkeypatch, provider_name, model, expect
     assert resolved["COACH_PROVIDER"] == (provider_name or "gemini")
     assert resolved["COACH_API_KEY"] == expected_key
     assert resolved["COACH_MODEL"] == expected_model
-
-
-@pytest.mark.django_db
-def test_groq_screenshot_tool_round_trip(journal, settings):
-    from copy import deepcopy
-    from core.models import TradeScreenshot
-
-    settings.COACH_PROVIDER = "groq"
-    settings.COACH_MODEL = "qwen/qwen3.8-27b"
-    settings.COACH_API_KEY = "groq-test-key"
-    settings.SUPABASE_URL = "https://trusted.supabase.co"
-    trade = TradeFactory(journal=journal)
-    image_url = "https://trusted.supabase.co/storage/v1/object/public/trade-screenshots/chart.png"
-    TradeScreenshot.objects.create(trade=trade, image_url=image_url)
-    tool_call = {"role": "assistant", "content": None, "tool_calls": [{"id": "shot1", "type": "function", "function": {"name": "get_screenshots", "arguments": '{"trade_id": %d}' % trade.pk}}]}
-    messages = [scope_message(), tool_call, {"role": "assistant", "content": "The chart is available."}]
-    requests = []
-
-    def post(method, endpoint, **kwargs):
-        assert method == "POST"
-        requests.append(deepcopy(kwargs["json"]))
-        message = messages[len(requests) - 1]
-        return stream_reply(message)
-
-    with patch("core.coach.httpx.Client") as provider:
-        provider.return_value.__enter__.return_value.stream.side_effect = post
-        result = generate_reply(journal, "Review my chart", {"period": "week", "screenshots": True})
-    assert result["screenshots_analyzed"] == 1
-    assert result["evidence"][0]["id"] == trade.pk
-    assert any(tool["function"]["name"] == "get_screenshots" for tool in requests[1]["tools"])
-    content = requests[2]["messages"][-1]["content"]
-    assert any(part.get("image_url", {}).get("url") == image_url for part in content)
-    assert requests[2]["messages"][-2]["tool_call_id"] == "shot1"
 
 
 @pytest.mark.parametrize("environment,provider,model,key", [

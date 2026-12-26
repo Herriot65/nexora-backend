@@ -9,7 +9,6 @@ from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.db.models import Count, F, Q, QuerySet, Sum
-from django.db.models.functions import Coalesce
 
 from .models import Trade, TradeImport
 
@@ -222,17 +221,6 @@ def get_win_loss_distribution(
         for key, condition in _status_filters(threshold).items()
     })
     return {"has_data": sum(counts.values()) > 0, **counts}
-
-
-def get_pnl_by_setup(queryset: QuerySet[Trade]) -> list[dict[str, str | float]]:
-    rows = (
-        _closed_trades(queryset)
-        .filter(setup__isnull=False)
-        .values("setup__label")
-        .annotate(total_r=Coalesce(Sum("pnl_r"), Decimal("0")))
-        .order_by("-total_r", "setup__label")
-    )
-    return [{"setup": row["setup__label"], "total_r": _number(row["total_r"])} for row in rows]
 
 
 def _empty_kpi_state() -> dict:
